@@ -66,7 +66,9 @@ def test_gerrit_backend_validates_identity_and_protects_credentials():
         fetch=_fake_fetch(),
     )
     assert LUCI_STORE in bot.credentials
-    assert any("application_default_credentials.json" in str(p) for p in bot.credentials)
+    assert any(
+        "application_default_credentials.json" in str(p) for p in bot.credentials
+    )
 
     with pytest.raises(ValueError, match="invalid Gerrit identity"):
         GerritBackend(identity="bogus")
@@ -239,7 +241,8 @@ async def test_end_to_end_relay_with_real_git_fetch_and_gerrit_rest(tmp_path):
 
         if request.raw_path == "/a/accounts/self":
             return web.Response(
-                text=")]}'\n" + json.dumps({"_account_id": 1, "email": "bot@chromium.org"}),
+                text=")]}'\n"
+                + json.dumps({"_account_id": 1, "email": "bot@chromium.org"}),
                 content_type="application/json",
             )
         if request.raw_path.endswith("/review"):
@@ -323,7 +326,9 @@ async def test_end_to_end_relay_with_real_git_fetch_and_gerrit_rest(tmp_path):
 
             # Every upstream call carried the host-minted bearer token.
             assert upstream_seen
-            assert all(auth == "Bearer host-secret-token" for _, _, auth in upstream_seen)
+            assert all(
+                auth == "Bearer host-secret-token" for _, _, auth in upstream_seen
+            )
         finally:
             tcp_server.close()
             await tcp_server.wait_closed()
@@ -352,7 +357,12 @@ async def test_bwrap_box_sees_broker_env_and_holds_no_luci_credentials(tmp_path)
             ]
         )
         r = await asyncio.to_thread(
-            subprocess.run, argv, capture_output=True, text=True, timeout=60, check=False
+            subprocess.run,
+            argv,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
         )
     assert r.returncode == 0, f"OUT={r.stdout!r} ERR={r.stderr!r}"
     lines = r.stdout.strip().splitlines()

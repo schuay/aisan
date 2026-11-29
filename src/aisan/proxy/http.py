@@ -22,6 +22,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from aiohttp import ClientError, ClientResponse, ClientSession, web
+from aiohttp.http_exceptions import PayloadEncodingError
+from aiohttp.web_protocol import RequestPayloadError
 
 # Allow large prompts and histories while limiting bulk exfiltration.
 MAX_BODY_BYTES = 32 << 20
@@ -121,11 +123,17 @@ async def read_capped_body(request: web.Request) -> bytes | None:
     aiohttp decodes chunked framing. Applications set ``client_max_size`` one
     byte above the limit, so a body at the limit plus one reaches the length
     check.
+
+    Raises ``ValueError`` when the body cannot be decoded (e.g. a
+    ``Content-Encoding: gzip`` body that is not gzip), so callers answer 400
+    instead of letting aiohttp turn it into a 500.
     """
     try:
         body = await request.read()
     except web.HTTPRequestEntityTooLarge:
         return None
+    except (RequestPayloadError, PayloadEncodingError) as e:
+        raise ValueError(str(e) or type(e).__name__) from None
     return body if len(body) <= MAX_BODY_BYTES else None
 
 

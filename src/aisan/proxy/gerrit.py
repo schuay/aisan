@@ -22,6 +22,7 @@ host-minted bearer token and forwards over HTTPS through ``Transport``.
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 from collections.abc import Awaitable, Callable, Mapping
@@ -107,9 +108,15 @@ _GIT_UPLOAD_PACK_RE = re.compile(rf"^/{_GIT_PROJECT}/git-upload-pack$")
 # Suspicious sequences rejected before pattern matching.
 _FORBIDDEN_RAW_PATH_RE = re.compile(r"(?:%25|%2[Ee]|%5[Cc]|%00|\\|//|[\x00-\x20\x7f])")
 _REVIEW_ALLOWED_KEYS = frozenset({"labels", "drafts"})
-_GIT_ALLOWED_REQUEST_HEADERS = frozenset(
-    {"content-type", "accept", "git-protocol", "content-encoding"}
+# Never Content-Encoding: aiohttp transparently inflates a gzipped request
+# body, so forwarding the header would mislabel the plaintext upstream (git
+# gzips upload-pack negotiation above ~1 KiB of "have" lines).
+_GIT_ALLOWED_REQUEST_HEADERS: tuple[str, ...] = (
+    "Content-Type",
+    "Accept",
+    "Git-Protocol",
 )
+_JSON_CONTENT_TYPE = "application/json; charset=utf-8"
 
 
 @dataclass(frozen=True)
@@ -147,9 +154,7 @@ class GerritPolicy:
         object.__setattr__(self, "git_hosts", git)
         object.__setattr__(self, "labels", cleaned_labels)
 
-    def classify(
-        self, method: str, host: str, raw_path: str, query: str
-    ) -> str | None:
+    def classify(self, method: str, host: str, raw_path: str, query: str) -> str | None:
         """Return the matched operation class, or ``None`` if refused.
 
         Classes: ``"rest-read"``, ``"rest-draft-put"``, ``"rest-draft-delete"``,
@@ -158,22 +163,12 @@ class GerritPolicy:
         if not raw_path.startswith("/") or _FORBIDDEN_RAW_PATH_RE.search(raw_path):
             return None
 
-        if host in self.rest_hosts:
-            if method == "GET":
-                for pat in _REST_GET_PATTERNS:
-                    if pat.fullmatch(raw_path):
-                        return "rest-read"
-                return None
-            if query:
-                # Write endpoints take JSON/path params, not query strings.
-                return None
-            if method == "PUT" and _REST_PUT_DRAFT_RE.fullmatch(raw_path):
-                return "rest-draft-put"
-            if method == "DELETE" and _REST_DELETE_DRAFT_RE.fullmatch(raw_path):
-                return "rest-draft-delete"
-            if method == "POST" and _REST_POST_REVIEW_RE.fullmatch(raw_path):
-                return "rest-review"
-            return None
+        # A self-hosted Gerrit may serve REST and git on one host, so a REST
+        # miss falls through to the git rules.
+        if host in self.rest_hosts and (
+            kind := self._classify_rest(method, raw_path, query)
+        ):
+            return kind
 
         if host in self.git_hosts:
             if (
@@ -190,6 +185,24 @@ class GerritPolicy:
                 return "git-upload"
             return None
 
+        return None
+
+    @staticmethod
+    def _classify_rest(method: str, raw_path: str, query: str) -> str | None:
+        if method == "GET":
+            for pat in _REST_GET_PATTERNS:
+                if pat.fullmatch(raw_path):
+                    return "rest-read"
+            return None
+        if query:
+            # Write endpoints take JSON/path params, not query strings.
+            return None
+        if method == "PUT" and _REST_PUT_DRAFT_RE.fullmatch(raw_path):
+            return "rest-draft-put"
+        if method == "DELETE" and _REST_DELETE_DRAFT_RE.fullmatch(raw_path):
+            return "rest-draft-delete"
+        if method == "POST" and _REST_POST_REVIEW_RE.fullmatch(raw_path):
+            return "rest-review"
         return None
 
     def check_body(self, kind: str, body: bytes) -> str | None:
@@ -226,11 +239,6 @@ class GerritPolicy:
                 "Gerrit policy forbids publishing or modifying review fields: "
                 f"{quoted_names(disallowed)}"
             )
-        if "drafts" in parsed and parsed["drafts"] != "KEEP":
-            return (
-                "Gerrit policy forbids publishing drafts "
-                f"(drafts={parsed['drafts']!r}); only 'KEEP' is permitted"
-            )
         labels = parsed.get("labels")
         if not isinstance(labels, dict) or not labels:
             return "Gerrit review request must specify non-empty 'labels'"
@@ -239,15 +247,19 @@ class GerritPolicy:
             if not isinstance(name, str) or name not in self.labels:
                 return f"Gerrit policy forbids voting on label {name!r}"
             if isinstance(value, bool) or not isinstance(value, int):
-                return (
-                    f"Gerrit label {name!r} vote must be an integer, got {value!r}"
-                )
+                return f"Gerrit label {name!r} vote must be an integer, got {value!r}"
             if value not in self.labels[name]:
                 allowed = ", ".join(str(v) for v in self.labels[name])
                 return (
-                    f"Gerrit policy forbids {name}={value} "
-                    f"(allowed values: {allowed})"
+                    f"Gerrit policy forbids {name}={value} (allowed values: {allowed})"
                 )
+        # Gerrit's ReviewInput.drafts defaults to DELETE (PUBLISH on older
+        # servers), so an omitted field would destroy or publish drafts.
+        if parsed.get("drafts") != "KEEP":
+            return (
+                "Gerrit policy requires drafts='KEEP' on review requests "
+                f"(got {parsed.get('drafts')!r})"
+            )
         return None
 
     def describe(self) -> str:
@@ -265,13 +277,7 @@ class GerritPolicy:
 
 def _validate_host(host: str) -> str:
     h = host.strip().lower()
-    if (
-        not h
-        or "*" in h
-        or "/" in h
-        or ":" in h
-        or any(c.isspace() for c in h)
-    ):
+    if not h or "*" in h or "/" in h or ":" in h or any(c.isspace() for c in h):
         raise ValueError(f"invalid Gerrit allowlist host: {host!r}")
     return h
 
@@ -287,15 +293,19 @@ def _parse_proxy_target(request: web.Request) -> tuple[str, str, str] | str:
     if not raw.startswith("http://"):
         return "sandbox Gerrit proxy requires absolute-form http:// URLs"
 
-    u = urlsplit(raw)
+    if "#" in raw:
+        return "forward-proxy target URL must not include a fragment"
+    try:
+        u = urlsplit(raw)
+        port = u.port
+    except ValueError:
+        return "invalid forward-proxy target URL"
     if u.scheme != "http" or not u.hostname:
         return "invalid forward-proxy target URL"
     if u.username is not None or u.password is not None:
         return "forward-proxy target URL must not include userinfo"
-    if u.port not in (None, 80):
-        return f"forward-proxy target URL must use default HTTP port, got {u.port}"
-    if u.fragment:
-        return "forward-proxy target URL must not include a fragment"
+    if port not in (None, 80):
+        return f"forward-proxy target URL must use default HTTP port, got {port}"
 
     host = u.hostname.lower()
     host_headers = request.headers.getall("Host", [])
@@ -304,7 +314,9 @@ def _parse_proxy_target(request: web.Request) -> tuple[str, str, str] | str:
     if host_headers:
         hdr_host = host_headers[0].strip().lower().removesuffix(":80")
         if hdr_host != host:
-            return f"Host header {host_headers[0]!r} does not match target host {host!r}"
+            return (
+                f"Host header {host_headers[0]!r} does not match target host {host!r}"
+            )
 
     return host, u.path or "/", u.query
 
@@ -320,9 +332,7 @@ def _review_labels_for_audit(body: bytes) -> str:
     try:
         parsed = load_json_unambiguous(body)
         if isinstance(parsed, dict) and isinstance(parsed.get("labels"), dict):
-            return ", ".join(
-                f"{k}={v}" for k, v in sorted(parsed["labels"].items())
-            )
+            return ", ".join(f"{k}={v}" for k, v in sorted(parsed["labels"].items()))
     except ValueError:
         pass
     return ""
@@ -331,20 +341,37 @@ def _review_labels_for_audit(body: bytes) -> str:
 def _build_upstream_headers(
     request: web.Request, *, kind: str, bearer: str
 ) -> dict[str, str]:
-    """Build sanitized upstream headers, dropping all client credentials."""
+    """Build sanitized upstream headers, dropping all client credentials.
+
+    One canonical name per header (the lookup is case-insensitive). REST
+    bodies are re-serialized as UTF-8 JSON, so their Content-Type is fixed
+    rather than copied: a client charset could make Gerrit decode the body
+    differently from the policy check.
+    """
     headers: dict[str, str] = {"Authorization": f"Bearer {bearer}"}
     if kind == "git-upload":
-        for name, value in request.headers.items():
-            if name.lower() in _GIT_ALLOWED_REQUEST_HEADERS:
+        for name in _GIT_ALLOWED_REQUEST_HEADERS:
+            if (value := request.headers.get(name)) is not None:
                 headers[name] = value
     else:
-        if ct := request.headers.get("Content-Type"):
-            headers["Content-Type"] = ct
-        elif request.method in ("PUT", "POST"):
-            headers["Content-Type"] = "application/json"
+        if request.method in ("PUT", "POST"):
+            headers["Content-Type"] = _JSON_CONTENT_TYPE
         if accept := request.headers.get("Accept"):
             headers["Accept"] = accept
     return headers
+
+
+def _canonical_body(kind: str, body: bytes) -> bytes:
+    """The body to send upstream: validated REST JSON re-serialized as UTF-8.
+
+    Forwarding the client's raw bytes would let an encoding (BOM, UTF-16)
+    that ``load_json_unambiguous`` accepts reach Gerrit unchanged.
+    """
+    if kind not in ("rest-draft-put", "rest-review"):
+        return body
+    return json.dumps(
+        load_json_unambiguous(body), ensure_ascii=False, separators=(",", ":")
+    ).encode("utf-8")
 
 
 def _refuse(status: int, message: str) -> web.Response:
@@ -405,7 +432,11 @@ def make_app(
                 "Gerrit proxy rate limit exceeded; retry shortly",
             )
 
-        body = await read_capped_body(request)
+        try:
+            body = await read_capped_body(request)
+        except ValueError as e:
+            gate.warning(log, "gerrit proxy: unreadable body on %s: %s", subject, e)
+            return _refuse(400, "request body could not be decoded")
         if body is None:
             gate.warning(log, "gerrit proxy: request body too large on %s", subject)
             return _refuse(413, f"request body exceeds {MAX_BODY_BYTES} bytes")
@@ -414,14 +445,17 @@ def make_app(
             lambda: active_policy.check_body(kind, body), subject=subject
         )
         if body_error is not None:
-            gate.warning(log, "gerrit proxy: body refused on %s: %s", subject, body_error)
+            gate.warning(
+                log, "gerrit proxy: body refused on %s: %s", subject, body_error
+            )
             return _refuse(403, body_error)
 
         try:
             bearer = await token()
         except Exception as e:
-            log.warning("gerrit proxy: failed to mint credential: %s", e)
-            return _refuse(503, f"Gerrit proxy cannot mint host credential: {e}")
+            # The details (host paths, account names) stay in the host log.
+            gate.warning(log, "gerrit proxy: failed to mint credential: %s", e)
+            return _refuse(503, "Gerrit proxy cannot mint host credential")
 
         if request.method != "GET":
             cid = _extract_change_id(raw_path)
@@ -454,7 +488,7 @@ def make_app(
             request,
             request.app[_SESSION],
             url=upstream_url,  # type: ignore[arg-type]
-            body=body,
+            body=_canonical_body(kind, body),
             headers=headers,
             refuse=_refuse,
             logger=log,
