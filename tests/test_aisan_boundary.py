@@ -32,6 +32,9 @@ _DOMAIN_OK = {
     "presets/depot_tools_job.py": "the preset is the designated home for domain knowledge",
     "presets/__init__.py": "the registry names its presets",
     "egress/reapi.py": "a backend knows the service it is a backend for",
+    "egress/gerrit.py": "a backend knows the service it is a backend for",
+    "proxy/gerrit.py": "the Gerrit proxy knows Gerrit's protocol and default review hosts",
+    "mint.py": "host token minters know the Gerrit OAuth scope and git-credential-luci",
 }
 
 

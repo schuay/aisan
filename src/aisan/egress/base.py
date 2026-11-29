@@ -167,6 +167,10 @@ class Backend(abc.ABC):
         """Return stable markers for shared-network ``explain`` output."""
         raise NotImplementedError(f"{self.name} does not support shared networking")
 
+    def policy_summary(self) -> str | None:
+        """Return an optional one-line policy summary for ``explain`` output."""
+        return None
+
     def box_binds(
         self, runtime_dir: Path, *, platform: str | None = None
     ) -> list[BindSpec]:

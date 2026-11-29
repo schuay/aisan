@@ -23,6 +23,7 @@ from .depot_tools_job import (
     depot_tools_grant,
     depot_tools_job,
     depot_tools_job_default,
+    gerrit,
     v8_rbe,
     v8_rbe_shared_net,
 )
@@ -40,6 +41,7 @@ PRESETS: dict[str, Callable[[Path], BoxSpec]] = {
 
 # Egress profiles resolve project-specific backends and mounts from the box root.
 EGRESS_PROFILES: dict[str, Callable[[Path], EgressProfile]] = {
+    "gerrit": gerrit,
     "v8-rbe": v8_rbe,
     # This profile exposes the LUCI credential to a shared-network box.
     "v8-rbe-with-net-unsafe": v8_rbe_shared_net,
@@ -67,6 +69,7 @@ __all__ = [
     "depot_tools_grant",
     "depot_tools_job",
     "depot_tools_job_default",
+    "gerrit",
     "opencode",
     "opencode_default",
     "samply_grant",

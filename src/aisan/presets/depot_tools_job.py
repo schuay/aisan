@@ -170,6 +170,18 @@ def v8_rbe(root: Path) -> EgressProfile:
     return EgressProfile(backends=(ReapiBackend(project=RBE_PROJECT, sisoenv=paths),))
 
 
+def gerrit(_root: Path) -> EgressProfile:
+    """Configure host-proxied Gerrit access for an isolated Linux box.
+
+    Uses the host ``git-credential-luci`` login, allows reads, private drafts,
+    ``git fetch``, and ``Commit-Queue`` 0/1 votes, and disallows publishing and
+    git push.
+    """
+    from ..egress.gerrit import GerritBackend
+
+    return EgressProfile(backends=(GerritBackend(identity="host-login"),))
+
+
 def v8_rbe_shared_net(_root: Path) -> EgressProfile:
     """Configure V8 remote builds for a box sharing the host network.
 
