@@ -24,16 +24,22 @@ from .hostproc import HostChild, neutral_child
 Fetch = Callable[[], Awaitable[tuple[str, datetime]]]
 
 _CLOUD_PLATFORM = "https://www.googleapis.com/auth/cloud-platform"
+_GERRIT_SCOPE = "https://www.googleapis.com/auth/gerritcodereview"
 
-# Bound luci-auth on the request path. A valid login normally returns within a
-# second; a longer run may be waiting for interaction.
+# Bound luci-auth / git-credential-luci on the request path. A valid login
+# normally returns within a second; a longer run may be waiting for interaction.
 _TOKEN_TIMEOUT_S = 30
 
 # Give credentials without an expiry a short cache lifetime.
 _NO_EXPIRY_TTL = timedelta(minutes=5)
+# git-credential-luci hands out short-lived tokens without reporting an exact
+# expiry; refresh proactively so a long git fetch never starts near expiry.
+_GERRIT_LUCI_TTL = timedelta(minutes=15)
 
 
-def _read_adc_impersonate_token(target: str) -> tuple[str, datetime]:
+def _read_adc_impersonate_token(
+    target: str, *, scope: str = _CLOUD_PLATFORM
+) -> tuple[str, datetime]:
     # This blocking call runs through ``to_thread`` below. The source principal
     # needs Token Creator on the target.
     import google.auth
@@ -44,7 +50,7 @@ def _read_adc_impersonate_token(target: str) -> tuple[str, datetime]:
     creds = impersonated_credentials.Credentials(
         source_credentials=source,
         target_principal=target,
-        target_scopes=[_CLOUD_PLATFORM],
+        target_scopes=[scope],
     )
     creds.refresh(Request())
     # google-auth uses naive UTC. Give a missing expiry a short future value to
@@ -66,6 +72,79 @@ def vertex_fetch(impersonate: str) -> Fetch:
 
     async def _fetch() -> tuple[str, datetime]:
         return await asyncio.to_thread(_read_adc_impersonate_token, impersonate)
+
+    return _fetch
+
+
+def gerrit_impersonate_fetch(impersonate: str) -> Fetch:
+    """Create a provider for Gerrit-scoped tokens as ``impersonate``."""
+    if not impersonate or "@" not in impersonate:
+        raise ValueError(
+            "the Gerrit proxy impersonation identity must be a service account "
+            f"email, got {impersonate!r}"
+        )
+
+    async def _fetch() -> tuple[str, datetime]:
+        return await asyncio.to_thread(
+            _read_adc_impersonate_token, impersonate, scope=_GERRIT_SCOPE
+        )
+
+    return _fetch
+
+
+async def gerrit_token_luci() -> str:
+    """Return a Gerrit bearer token from ``git-credential-luci get``.
+
+    Gerrit expects git-credential-luci's OAuth client rather than plain
+    ``luci-auth token``.
+    """
+    with neutral_child() as child:
+        return await _git_credential_luci(child)
+
+
+async def _git_credential_luci(child: HostChild) -> str:
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "git-credential-luci",
+            "get",
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            env=child.env,
+            cwd=child.cwd,
+        )
+    except FileNotFoundError as e:
+        raise RuntimeError(
+            "git-credential-luci is not on PATH (add depot_tools to PATH)"
+        ) from e
+    try:
+        out, err = await asyncio.wait_for(proc.communicate(), _TOKEN_TIMEOUT_S)
+    except TimeoutError as e:
+        proc.kill()
+        await proc.wait()
+        raise RuntimeError(
+            f"git-credential-luci get timed out after {_TOKEN_TIMEOUT_S}s"
+            " (interactive reauth needed?)"
+        ) from e
+    if proc.returncode:
+        raise RuntimeError(
+            f"git-credential-luci get failed (exit {proc.returncode}): "
+            f"{err.decode(errors='replace').strip()[:300]}"
+        )
+    for line in out.decode(errors="replace").splitlines():
+        if line.startswith("password="):
+            tok = line[len("password=") :].strip()
+            if tok:
+                return tok
+    raise RuntimeError("git-credential-luci get returned no password token")
+
+
+def gerrit_luci_fetch() -> Fetch:
+    """Create a ``Fetch`` provider backed by the host ``git-credential-luci`` login."""
+
+    async def _fetch() -> tuple[str, datetime]:
+        tok = await gerrit_token_luci()
+        return tok, datetime.now(UTC) + _GERRIT_LUCI_TTL
 
     return _fetch
 
@@ -113,4 +192,11 @@ async def _luci_token(lifetime_s: int, child: HostChild) -> str:
     return out.decode(errors="replace").strip()
 
 
-__all__ = ["Fetch", "rbe_token", "vertex_fetch"]
+__all__ = [
+    "Fetch",
+    "gerrit_impersonate_fetch",
+    "gerrit_luci_fetch",
+    "gerrit_token_luci",
+    "rbe_token",
+    "vertex_fetch",
+]
