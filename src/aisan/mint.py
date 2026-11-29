@@ -30,8 +30,9 @@ _GERRIT_SCOPE = "https://www.googleapis.com/auth/gerritcodereview"
 # normally returns within a second; a longer run may be waiting for interaction.
 _TOKEN_TIMEOUT_S = 30
 
-# Give credentials without an expiry a short cache lifetime.
-_NO_EXPIRY_TTL = timedelta(minutes=5)
+# Give credentials without an expiry a short cache lifetime. It must exceed
+# the Gerrit proxy's 5-minute refresh margin, or every request would re-mint.
+_NO_EXPIRY_TTL = timedelta(minutes=10)
 # git-credential-luci hands out short-lived tokens without reporting an exact
 # expiry; refresh proactively so a long git fetch never starts near expiry.
 _GERRIT_LUCI_TTL = timedelta(minutes=15)
@@ -106,6 +107,10 @@ async def _git_credential_luci(child: HostChild) -> str:
     try:
         proc = await asyncio.create_subprocess_exec(
             "git-credential-luci",
+            # The flag precedes the subcommand (Go's flag parsing stops there).
+            # Without it a token with a minute left is returned as is, and the
+            # proxy would then cache it as fresh for _GERRIT_LUCI_TTL.
+            f"-lifetime={int(_GERRIT_LUCI_TTL.total_seconds())}s",
             "get",
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,

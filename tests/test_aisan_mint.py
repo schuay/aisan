@@ -111,7 +111,8 @@ async def test_gerrit_token_luci_parses_password_in_neutral_dir(monkeypatch):
     tok, expiry = await mint.gerrit_luci_fetch()()
     assert tok == "gerrit-tok"
     assert expiry.tzinfo is not None
-    assert captured["args"] == ("git-credential-luci", "get")
+    # -lifetime must precede the subcommand and cover the proxy's cache TTL.
+    assert captured["args"] == ("git-credential-luci", "-lifetime=900s", "get")
     assert captured["stdin"] is asyncio.subprocess.DEVNULL
 
 
