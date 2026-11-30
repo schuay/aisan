@@ -24,7 +24,7 @@ from .box import Box
 from .egress import known_credential_paths
 from .egress.base import Backend, EgressProfile, PreflightError, credential_overlap
 from .explain import assembly_refusal, explain
-from .launch import exit_status, interpreter_roots, link_target
+from .launch import exit_status, link_target
 from .presets import EGRESS_PROFILES, GRANTS
 from .private import private_root
 from .sandbox import (
@@ -41,7 +41,7 @@ from .seatbelt import (
     seatbelt_lexpath,
     seatbelt_path,
 )
-from .session_mcp import MCPAllowlist, SessionMCP, _shared_roots, mcp_ro_binds
+from .session_mcp import MCPAllowlist, SessionMCP, mcp_ro_binds
 from .spec import SECURITY_SERVER, BoxSpec, Grant
 from .statedir import (
     StateBusyError,
@@ -51,6 +51,7 @@ from .statedir import (
     share_state_dir,
     write_sealed,
 )
+from .toolroot import interpreter_binds, shared_roots
 from .upstream import Transport
 
 _TERM_PASSTHROUGH = ("TERM", "COLORTERM", "LANG", "LC_ALL")
@@ -182,7 +183,7 @@ def _darwin_target_roots(
                 py = anc / "bin" / py_name
                 if py.is_symlink():
                     mounts.extend(_symlink_hops(py))
-                    mounts.extend(p for p in interpreter_roots(py) if p not in shared)
+                    mounts.extend(interpreter_binds(py))
             return mounts, []
         if anc.suffix == ".app":
             return [anc], []
@@ -207,7 +208,7 @@ def darwin_executable_grant(
     bin_dir = executable_path.parent
     real = executable_path.resolve()
     sys_roots = darwin_system_ro_roots()
-    shared = _shared_roots(Path.home().resolve())
+    shared = shared_roots(Path.home().resolve())
 
     def covered_by_surface(target: Path) -> bool:
         return darwin_surface_covers(target, sys_roots)
@@ -561,7 +562,11 @@ async def run_interactive(
         else found_binary
     )
     if isinstance(spec, BoxSpec):
-        exe_grant = darwin_executable_grant(exe_candidate)
+        try:
+            exe_grant = darwin_executable_grant(exe_candidate)
+        except ValueError as e:
+            print(f"refused: {e}", file=sys.stderr)
+            return 2
         if exe_grant:
             spec = (
                 spec.with_binds(list(exe_grant.binds))

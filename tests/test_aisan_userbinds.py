@@ -518,3 +518,67 @@ def test_every_shipped_example_spec_loads():
     assert examples
     for path in examples:
         load(path, egress=())
+
+
+def _uv_tool(home: Path) -> tuple[Path, Path, Path]:
+    """A uv tool root whose interpreter goes through a minor-version alias."""
+    store = home / ".local" / "share" / "uv" / "python"
+    real = store / "cpython-3.13.18"
+    alias = store / "cpython-3.13"
+    (real / "bin").mkdir(parents=True)
+    (real / "bin" / "python3.13").write_text("")
+    alias.symlink_to(real)
+    tool = home / ".local" / "share" / "uv" / "tools" / "t"
+    (tool / "bin").mkdir(parents=True)
+    (tool / "pyvenv.cfg").write_text(f"home = {alias / 'bin'}\n")
+    (tool / "bin" / "python").symlink_to(alias / "bin" / "python3.13")
+    return tool, alias, real
+
+
+@pytest.fixture
+def uv_home(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr("aisan.toolroot.host_platform", lambda: "linux")
+    return home
+
+
+def test_a_tool_root_brings_its_interpreter(tmp_path, uv_home):
+    tool, alias, real = _uv_tool(uv_home)
+    f = _spec_file(tmp_path, f'ro = ["{tool}"]\n')
+    assert load(f, egress=()).binds == [
+        Bind(tool, RO, optional=True, guard=False),
+        Bind(alias, RO, optional=True, guard=False),
+        Bind(real, RO, optional=True, guard=False),
+    ]
+
+
+def test_an_interpreter_another_entry_covers_keeps_that_mode(tmp_path, uv_home):
+    tool, _, _ = _uv_tool(uv_home)
+    store = uv_home / ".local" / "share" / "uv" / "python"
+    f = _spec_file(tmp_path, f'ro = ["{tool}"]\nrw = ["{store}"]\n')
+    assert load(f, egress=()).binds == [
+        Bind(tool, RO, optional=True, guard=False),
+        Bind(store, RW, guard=False),
+    ]
+
+
+def test_a_directory_that_is_no_tool_root_brings_nothing(tmp_path, uv_home):
+    plain = uv_home / "plain"
+    (plain / "bin").mkdir(parents=True)
+    (plain / "bin" / "x").write_text("")
+    f = _spec_file(tmp_path, f'ro = ["{plain}"]\n')
+    assert load(f, egress=()).binds == [Bind(plain, RO, optional=True, guard=False)]
+
+
+def test_an_interpreter_in_a_link_farm_is_refused(tmp_path, uv_home):
+    farm = uv_home / ".local" / "bin"
+    farm.mkdir(parents=True)
+    (farm / "python3").write_text("")
+    tool = uv_home / "venvs" / "t"
+    (tool / "bin").mkdir(parents=True)
+    (tool / "pyvenv.cfg").write_text("")
+    (tool / "bin" / "python").symlink_to(farm / "python3")
+    f = _spec_file(tmp_path, f'ro = ["{tool}"]\n')
+    with pytest.raises(ValueError, match="not an installation prefix"):
+        load(f, egress=())

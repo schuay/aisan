@@ -29,13 +29,12 @@ from typing import Literal
 from .egress import known_credential_paths
 from .egress.base import credential_overlap
 from .egress.claude_plan import claude_config_dir
-from .launch import interpreter_roots
 from .opencode_config import _strip_jsonc
 from .opencode_config import config_file as _opencode_config_file
 from .opencode_config import read_config as _read_jsonc
 from .sandbox import DARWIN_DEFAULT_BINS, host_platform
-from .seatbelt import darwin_surface_covers
 from .statedir import write_sealed
+from .toolroot import interpreter_binds, is_tool_root
 from .userbinds import WILDCARD
 
 
@@ -327,25 +326,6 @@ def mcp_ro_binds(
     return out
 
 
-# These shared trees contain state for many tools, including credentials such as
-# OpenCode's auth.json. Refuse launchers that would require mounting one whole.
-def _shared_roots(home: Path) -> frozenset[Path]:
-    return frozenset(
-        {
-            home,
-            home / ".local",
-            home / ".local" / "share",
-            home / ".local" / "state",
-            home / ".config",
-            home / ".cache",
-            home / "Library",
-            home / "Library" / "Application Support",
-            home / "Library" / "Caches",
-            home / "Library" / "Preferences",
-        }
-    )
-
-
 def _launcher_binds(command: str, search_path: str) -> list[Path]:
     """Resolve a home-installed launcher and its virtualenv interpreter.
 
@@ -367,27 +347,14 @@ def _launcher_binds(command: str, search_path: str) -> list[Path]:
         # A script in ~/bin needs only the resolved file.
         return [real]
     root = real.parents[1]
-    if (
-        root in _shared_roots(home)
-        or real.parent.name != "bin"
-        or not ((root / "pyvenv.cfg").is_file() or (root / "bin" / "python").exists())
-    ):
+    if real.parent.name != "bin" or not is_tool_root(root):
         raise ValueError(
             f"MCP command {command!r} resolves to {real}, which is not inside a"
             " self-contained tool root; install it into its own venv (e.g."
             " `uv tool install`) so only that tree is bound into the box"
         )
     binds = [root]
-    python = root / "bin" / "python"
-    if python.is_symlink():
-        # A Homebrew interpreter is already readable, and its prefix is a
-        # symlink that Seatbelt refuses as a destination.
-        darwin = host_platform() == "darwin"
-        binds.extend(
-            path
-            for path in interpreter_roots(python)
-            if path not in binds and not (darwin and darwin_surface_covers(path))
-        )
+    binds.extend(p for p in interpreter_binds(root / "bin" / "python") if p != root)
     return binds
 
 

@@ -71,6 +71,11 @@ A full path selects, it does not mount. The launcher binds still come from
 narrow what the host already declares. A name here therefore carries no
 capability that an unfiltered import would not have given.
 
+An entry that is a venv, such as a `uv tool` root, also mounts the interpreter
+installation its `bin/python` links to, read-only, unless another entry
+already covers it. Without it the interpreter starts but cannot import its
+stdlib.
+
 `path` accepts only directories. Every entry must be covered by a mount from the
 merged include tree, so it adds no filesystem
 access. It only makes an already mounted tool discoverable without symlinks that
@@ -108,6 +113,7 @@ from pathlib import Path
 from .egress import known_credential_paths
 from .egress.base import Backend, credential_exposure, credential_overlap
 from .sandbox import RO, RW, Bind, BindSpec, Overlay
+from .toolroot import interpreter_binds, is_tool_root
 
 __all__ = ["UserSpec", "load"]
 
@@ -164,9 +170,38 @@ def load(path: Path, *, egress: tuple[Backend, ...]) -> UserSpec:
     `egress` is mandatory because omitting it would disable credential checks.
     Callers without backends pass an explicit empty tuple.
     """
-    spec = _load(path, egress, [], set())
+    spec = _with_interpreters(path, _load(path, egress, [], set()), egress)
     _assert_path_coverage(path, spec)
     return spec
+
+
+def _with_interpreters(
+    path: Path, spec: UserSpec, egress: tuple[Backend, ...]
+) -> UserSpec:
+    """Add the interpreter roots of every mounted tool root, read-only.
+
+    Run on the merged include tree: a root another entry already covers keeps
+    that entry's mode instead of being pinned read-only below it.
+    """
+    mounted = [b.path for b in spec.binds if hasattr(b, "path")]
+    extra: list[Path] = []
+    for root in mounted:
+        if not is_tool_root(root):
+            continue
+        try:
+            roots = interpreter_binds(root / "bin" / "python")
+        except ValueError as e:
+            raise ValueError(f"{path}: {e}") from e
+        extra += [
+            r
+            for r in roots
+            if r not in extra and not any(r.is_relative_to(m) for m in mounted)
+        ]
+    if not extra:
+        return spec
+    binds = [*spec.binds, *(Bind(r, RO, optional=True, guard=False) for r in extra)]
+    _refuse_credentials(path, binds, egress)
+    return UserSpec(binds, spec.path, spec.mcp)
 
 
 def _assert_path_coverage(path: Path, spec: UserSpec) -> None:
@@ -258,6 +293,14 @@ def _load(
     # Check PATH coverage once after merging. Per-file checks would make diamond
     # includes depend on which branch expanded the shared file first.
 
+    _refuse_credentials(path, binds, egress)
+    return UserSpec(binds, tuple(dirs), servers)
+
+
+def _refuse_credentials(
+    path: Path, binds: list[BindSpec], egress: tuple[Backend, ...]
+) -> None:
+    """Reject binds that expose a backend credential or a private key store."""
     exposure = credential_exposure(tuple(binds), egress)
     if exposure is not None:
         src, backend, cred = exposure
@@ -289,7 +332,6 @@ def _load(
             " to a backend this box does not carry, but a box that can read it"
             " can use it"
         )
-    return UserSpec(binds, tuple(dirs), servers)
 
 
 def _entries(path: Path, raw: object, key: str) -> list[Path]:

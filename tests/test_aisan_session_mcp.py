@@ -208,7 +208,7 @@ def test_mcp_binds_omit_an_interpreter_the_darwin_surface_exposes(
     (tool / "bin" / "python").symlink_to(brew / "opt" / "python" / "bin" / "python3")
     (shim_dir / "local-mcp").symlink_to(executable)
     monkeypatch.setattr("pathlib.Path.home", staticmethod(lambda: home))
-    monkeypatch.setattr("aisan.session_mcp.host_platform", lambda: "darwin")
+    monkeypatch.setattr("aisan.toolroot.host_platform", lambda: "darwin")
     monkeypatch.setattr(
         "aisan.seatbelt._active_system_subpaths",
         lambda: (brew / "opt", brew / "Cellar"),
