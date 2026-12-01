@@ -142,11 +142,17 @@ def seed_settings(state: Path) -> None:
 #
 # Feature flags are account-specific. A stale cache caused a disabled
 # ``tengu_saffron_lattice`` dialog to reappear on every model switch.
+#
+# The notification preferences are host settings, not caches. The box clears
+# the terminal environment Claude uses to pick a channel, so a box would
+# otherwise send no idle notifications.
 MIRRORED_CACHES = (
     ("cachedGrowthBookFeatures", dict),
     ("cachedGrowthBookFeaturesAt", int),
     ("cachedExperimentFeatures", list),
     ("cachedExperimentData", dict),
+    ("preferredNotifChannel", str),
+    ("messageIdleNotifThresholdMs", int),
 )
 
 

@@ -273,6 +273,33 @@ def test_seed_state_lends_the_box_the_hosts_feature_flags(tmp_path):
     assert config["cachedExperimentData"] == data
 
 
+def test_seed_state_mirrors_the_hosts_notification_preferences(tmp_path):
+    import json
+
+    from aisan.cli.claude import seed_state
+
+    state = tmp_path / "state"
+    state.mkdir()
+    (state / ".claude.json").write_text(
+        json.dumps({"preferredNotifChannel": "auto", "messageIdleNotifThresholdMs": 1})
+    )
+    host = tmp_path / ".claude.json"
+    host.write_text(
+        json.dumps(
+            {
+                "preferredNotifChannel": "terminal_bell",
+                "messageIdleNotifThresholdMs": 2000,
+            }
+        )
+    )
+
+    seed_state(state, host)
+
+    config = json.loads((state / ".claude.json").read_text())
+    assert config["preferredNotifChannel"] == "terminal_bell"
+    assert config["messageIdleNotifThresholdMs"] == 2000
+
+
 def test_seed_state_mirrors_each_cache_on_its_own(tmp_path):
     import json
 
