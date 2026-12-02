@@ -1,7 +1,7 @@
 # Copyright 2026 The aisan developers
 # SPDX-License-Identifier: MIT
 
-"""Load user-written bind specs from a six-key TOML format.
+"""Load user-written bind specs from an eight-key TOML format.
 
 The format adds mounts without requiring users to copy and modify a launcher.
 Callers add the result to a preset. Every mount from a spec file is plain, and
@@ -16,6 +16,12 @@ preset owns is refused::
     rw = [                       # mandatory: missing -> the launch refuses
         "~/rw_repo",
         "~/ro_repo/scratch",     # a writable hole inside a read-only mount
+    ]
+    ro_optional = [              # the same as `ro`, with the optionality spelled
+        "~/.config/other-app",   # out next to an `rw_optional` list
+    ]
+    rw_optional = [              # writable, but absent on this host -> dropped
+        "~/.config/some-app",    # one spec shared by hosts with different apps
     ]
     overlay = [                  # mandatory: warm to read, writable, discarded
         "~/.cache/some-tool-store",
@@ -48,9 +54,22 @@ or transitive include cycles are rejected with the full chain.
 The repository's measured use cases determine optionality. A missing read-only
 reference is skipped, while a missing writable path is an error because the box
 would lack a requested output location. Overlays are also mandatory because an
-absent shared tool cache can cause an offline rebuild to hang. Cases requiring
-different behavior use the Python API; the TOML format has no per-path
-`optional` setting.
+absent shared tool cache can cause an offline rebuild to hang.
+
+`rw_optional` is the opt-out for writable paths, for a spec shared by hosts
+that do not all have the same applications. Dropping a writable bind never
+widens the box: writable is the least strict mode, so whatever shows through
+at that path is as strict or stricter, and guard and credential checks run on
+the written entry whether or not its source exists. The cost is persistence,
+not confinement. Where the path lies below a tmpfs such as the box home, the
+box can still create it, and those writes vanish at exit; a path created on
+the host after launch is not picked up. A path one file lists under `rw` and
+another under `rw_optional` is mandatory. Overlays have no optional form;
+that case uses the Python API.
+
+`ro_optional` is a second spelling of `ro`, which is already optional. It
+exists so a shared spec can say so beside its `rw_optional` list. One file
+may not name a path under both.
 
 `mcp` names the host-declared MCP servers the box may start. Without it the
 box starts none. A host client config is one shared list that grows as tools
@@ -137,7 +156,7 @@ def _refused_key_stores() -> tuple[Path, ...]:
 
 # Keys that produce mounts. `path` adds no mount and must be covered by one of
 # these entries.
-_MOUNT_KEYS = ("overlay", "ro", "rw")
+_MOUNT_KEYS = ("overlay", "ro", "ro_optional", "rw", "rw_optional")
 
 # Complete set of accepted keys. `include` names other spec files, and `mcp`
 # names host MCP servers rather than paths.
@@ -282,8 +301,14 @@ def _load(
     # Spec mounts are plain: another spec entry may sit below any of them.
     binds: list[BindSpec] = [*inner_binds]
     binds += [Overlay(p, guard=False) for p in _dedup(mounts["overlay"])]
-    binds += [Bind(p, RO, optional=True, guard=False) for p in _dedup(mounts["ro"])]
+    binds += [
+        Bind(p, RO, optional=True, guard=False)
+        for p in _dedup([*mounts["ro"], *mounts["ro_optional"]])
+    ]
     binds += [Bind(p, RW, guard=False) for p in _dedup(mounts["rw"])]
+    binds += [
+        Bind(p, RW, optional=True, guard=False) for p in _dedup(mounts["rw_optional"])
+    ]
 
     dirs = _dedup([*inner_dirs, *_entries(path, doc.get("path", []), "path")])
     # Includes first, like mounts, so one spec can add to what it includes.

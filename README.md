@@ -93,8 +93,8 @@ $ aisan claude /path/to/repo --explain
 ## User bind specs
 
 Presets cover the harness; `--binds FILE` (repeatable, TOML) covers your
-project. The keys are `ro`, `rw`, `overlay`, `path` entries prepended to the
-box PATH, and `mcp`:
+project. The keys are `ro`, `ro_optional`, `rw`, `rw_optional`, `overlay`,
+`path` entries prepended to the box PATH, and `mcp`:
 
 ```toml
 ro      = ["~/depot_tools"]
@@ -102,6 +102,13 @@ overlay = ["~/.cache/vpython-root.1000"]
 path    = ["~/depot_tools"]
 mcp     = ["v8-mcp"]
 ```
+
+A missing `ro` path is skipped; a missing `rw` or `overlay` path refuses the
+launch. `rw_optional` is `rw` that is skipped when missing, for one spec shared
+by hosts with different applications installed. Skipping it never widens the
+box, but writes to a skipped path below the box home land in tmpfs and are
+discarded at exit. `ro_optional` is a second spelling of `ro`, for specs that
+want the optionality written out.
 
 The `path` key grants no filesystem access. Each entry must be covered by a
 mount in the same file. `overlay` mounts a Linux overlayfs with ephemeral

@@ -10,6 +10,7 @@ import pytest
 
 from aisan.egress.anthropic import AnthropicBackend
 from aisan.egress.openai_compat import OpenAICompatBackend
+from aisan.policy_tree import entry_for, mount_for
 from aisan.sandbox import RO, RW, Bind, Overlay
 from aisan.userbinds import UserSpec, load
 
@@ -26,6 +27,55 @@ def test_ro_binds_are_optional_and_rw_binds_are_mandatory(tmp_path):
         Bind(Path("/refs/a"), RO, optional=True, guard=False),
         Bind(Path("/scratch/b"), RW, guard=False),
     ]
+
+
+def test_rw_optional_binds_are_writable_and_optional(tmp_path):
+    f = _spec_file(tmp_path, 'rw = ["/a"]\nrw_optional = ["/b"]\n')
+    assert load(f, egress=()).binds == [
+        Bind(Path("/a"), RW, guard=False),
+        Bind(Path("/b"), RW, optional=True, guard=False),
+    ]
+
+
+def test_ro_optional_is_a_second_spelling_of_ro(tmp_path):
+    f = _spec_file(tmp_path, 'ro = ["/a"]\nro_optional = ["/b"]\n')
+    assert load(f, egress=()).binds == [
+        Bind(Path("/a"), RO, optional=True, guard=False),
+        Bind(Path("/b"), RO, optional=True, guard=False),
+    ]
+
+
+def test_a_path_in_rw_and_rw_optional_is_refused(tmp_path):
+    f = _spec_file(tmp_path, 'rw = ["/a"]\nrw_optional = ["/a"]\n')
+    with pytest.raises(ValueError, match="appears in both rw and rw_optional"):
+        load(f, egress=())
+
+
+def test_a_missing_rw_optional_source_is_dropped_and_a_missing_rw_refuses(tmp_path):
+    present, absent = tmp_path / "present", tmp_path / "absent"
+    present.mkdir()
+    f = _spec_file(tmp_path, f'rw_optional = ["{present}", "{absent}"]\n')
+    entries = [entry_for(b) for b in load(f, egress=()).binds]
+    assert [m and m.dst for m in map(mount_for, entries)] == [present, None]
+    f = _spec_file(tmp_path, f'rw = ["{absent}"]\n')
+    (entry,) = [entry_for(b) for b in load(f, egress=()).binds]
+    with pytest.raises(FileNotFoundError, match="bind source missing"):
+        mount_for(entry)
+
+
+def test_rw_in_one_file_makes_an_included_rw_optional_mandatory(tmp_path):
+    (tmp_path / "inner.toml").write_text('rw_optional = ["/a"]\n')
+    f = _spec_file(tmp_path, 'include = ["inner.toml"]\nrw = ["/a"]\n')
+    a, b = (entry_for(x) for x in load(f, egress=()).binds)
+    assert not a.merge(b).optional
+
+
+def test_the_credential_guard_covers_rw_optional(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    f = _spec_file(tmp_path, 'rw_optional = ["~/.ssh/absent"]\n')
+    with pytest.raises(ValueError, match="private key store"):
+        load(f, egress=())
 
 
 def test_an_empty_file_names_nothing(tmp_path):
