@@ -92,7 +92,6 @@ def test_the_box_token_file_is_the_shape_the_client_accepted():
         "token": {
             "access_token": "box-token",
             "token_type": "Bearer",
-            "refresh_token": PLACEHOLDER_KEY,
             "expiry": "2099-01-01T00:00:00.000000000+00:00",
             "expires_in": 3599,
         },

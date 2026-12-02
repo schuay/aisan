@@ -6,9 +6,9 @@
 The boxed client reads its login from a token file when no D-Bus session bus
 is reachable, which is always the case in a box. That file holds a
 placeholder, or the per-activation proxy token when the box shares the host
-network; the client presents its ``access_token`` as a bearer and never tries
-to refresh a token that is far from expiry. ``CLOUD_CODE_URL`` and
-``USER_INFO_OVERRIDE_URL`` point the client at the loopback proxy.
+network; the client presents its ``access_token`` as a bearer and has no
+refresh token to redeem. ``CLOUD_CODE_URL`` and ``USER_INFO_OVERRIDE_URL``
+point the client at the loopback proxy.
 
 ``aisan.proxy.antigravity`` filters and forwards the requests. The host
 credential is injected, so another build of the client can supply its own.
@@ -73,15 +73,18 @@ class Credential(Protocol):
 def box_token_file(access_token: str) -> str:
     """Return the client's token file for a box.
 
-    Antigravity CLI 1.5.11 accepts this shape as a consumer login. The expiry
-    is far enough away that the client never redeems the refresh token.
+    Antigravity CLI 1.5.17 accepts this shape as a consumer login. The file
+    holds no refresh token: the client calls some Google hosts directly, and
+    with host networking those reject the box's bearer with a 401. A client
+    holding a refresh token then redeems it, and the failed redemption of a
+    placeholder fails every later request, including those to the proxy.
+    Without one, the client keeps presenting the access token.
     """
     return json.dumps(
         {
             "token": {
                 "access_token": access_token,
                 "token_type": "Bearer",
-                "refresh_token": PLACEHOLDER_KEY,
                 "expiry": "2099-01-01T00:00:00.000000000+00:00",
                 "expires_in": 3599,
             },
