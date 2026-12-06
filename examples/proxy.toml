@@ -1,0 +1,51 @@
+# Copyright 2026 The aisan developers
+# SPDX-License-Identifier: MIT
+
+# Example: give a network-isolated box access to a small REST CLI tool (such as
+# sidecar) without exposing its host config or bearer token. Pass this file
+# with `--binds` (or `include` it from an interactive bind spec) and inspect
+# with `--explain`.
+#
+# Expected host config (~/.config/sidecar/sidecar.toml, mode 0600):
+#
+#     default = "prod"
+#     [servers.prod]
+#     url   = "https://sidecar.example.org"
+#     token = "sidecar_..."
+
+# For a checkout venv instead of `uv tool install`, swap these for the checkout
+# root and its `.venv/bin` (aisan binds the venv's interpreter automatically).
+ro = [
+    "~/.local/share/uv/tools/sidecar",
+]
+
+path = [
+    "~/.local/share/uv/tools/sidecar/bin",
+]
+
+[proxy.sidecar]
+# Read upstream URL and bearer token from a host TOML or JSON config file.
+# `config_file` (and `token_file`) stay on the host and are protected as
+# credentials: any bind overlapping them is refused.
+config_file     = "~/.config/sidecar/sidecar.toml"
+upstream_key    = "servers.prod.url"
+token_key       = "servers.prod.token"
+
+# Variables injected into the box: `url_env` receives `http://127.0.0.1:<port>`
+# and `placeholder_env` receives a placeholder (or per-box proxy token on
+# `--net` / macOS Seatbelt).
+url_env         = "SIDECAR_SERVER"
+placeholder_env = "SIDECAR_TOKEN"
+
+# Skip quietly on hosts where `~/.config/sidecar/sidecar.toml` does not exist.
+optional        = true
+
+# Explicit raw-path route allowlist (`*` = one non-dot segment, trailing `/**`
+# = one or more non-dot segments). Omit `DELETE` to prevent unpublishing.
+allow = [
+    "GET /api/docs",
+    "GET /api/docs/*",
+    "POST /api/docs",
+    "PUT /api/docs/*",
+    "DELETE /api/docs/*",
+]

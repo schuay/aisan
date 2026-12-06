@@ -1,7 +1,7 @@
 # Copyright 2026 The aisan developers
 # SPDX-License-Identifier: MIT
 
-"""Load user-written bind specs from an eight-key TOML format.
+"""Load user-written bind specs from a TOML format.
 
 The format adds mounts without requiring users to copy and modify a launcher.
 Callers add the result to a preset. Every mount from a spec file is plain, and
@@ -36,6 +36,14 @@ preset owns is refused::
     include = [                  # other spec files, merged with this one
         "./base-userbinds.toml",
     ]
+
+    [proxy.mytool]               # host-side HTTP reverse proxy with route allowlist
+    config_file     = "~/.config/mytool/config.toml"
+    upstream_key    = "servers.prod.url"
+    token_key       = "servers.prod.token"
+    url_env         = "MYTOOL_SERVER"
+    placeholder_env = "MYTOOL_TOKEN"
+    allow           = ["GET /api/items", "GET /api/items/*", "POST /api/items"]
 
 `~` expands to the user's home. Relative paths resolve from the spec file's
 directory, allowing checked-in specs to refer to neighboring repositories.
@@ -131,6 +139,9 @@ from pathlib import Path
 
 from .egress import known_credential_paths
 from .egress.base import Backend, credential_exposure, credential_overlap
+from .egress.reverse import ProxySpec
+from .proxy.http import MAX_BODY_BYTES
+from .proxy.reverse import DEFAULT_ALLOW_HEADERS, DEFAULT_RPM
 from .sandbox import RO, RW, Bind, BindSpec, Overlay
 from .toolroot import interpreter_binds, is_tool_root
 
@@ -158,9 +169,30 @@ def _refused_key_stores() -> tuple[Path, ...]:
 # these entries.
 _MOUNT_KEYS = ("overlay", "ro", "ro_optional", "rw", "rw_optional")
 
-# Complete set of accepted keys. `include` names other spec files, and `mcp`
-# names host MCP servers rather than paths.
-_KEYS = (*_MOUNT_KEYS, "path", "include", "mcp")
+# Complete set of accepted keys. `include` names other spec files, `mcp` names
+# host MCP servers, and `proxy` declares host-side HTTP reverse proxies.
+_KEYS = (*_MOUNT_KEYS, "path", "include", "mcp", "proxy")
+
+_PROXY_KEYS = frozenset(
+    {
+        "allow",
+        "allow_headers",
+        "auth_header",
+        "auth_scheme",
+        "config_file",
+        "max_body_bytes",
+        "optional",
+        "placeholder_env",
+        "rpm",
+        "token_env",
+        "token_file",
+        "token_key",
+        "upstream",
+        "upstream_env",
+        "upstream_key",
+        "url_env",
+    }
+)
 
 # Admits every local stdio declaration. The format has no other glob.
 WILDCARD = "*"
@@ -168,16 +200,18 @@ WILDCARD = "*"
 
 @dataclass(frozen=True)
 class UserSpec:
-    """The mounts, covered PATH entries and MCP selectors of one include tree.
+    """The mounts, covered PATH entries, MCP selectors, and proxies of one include tree.
 
     Callers apply the mount fields through `with_binds` and `with_path_prefix`
     after parsing the file once. `mcp` goes to `session_mcp`, which matches it
-    against the host declarations.
+    against the host declarations. `proxies` are instantiated into
+    `ReverseProxyBackend` instances by the launcher.
     """
 
     binds: list[BindSpec]
     path: tuple[Path, ...]
     mcp: tuple[str, ...] = ()
+    proxies: tuple[ProxySpec, ...] = ()
 
 
 def load(path: Path, *, egress: tuple[Backend, ...]) -> UserSpec:
@@ -219,8 +253,8 @@ def _with_interpreters(
     if not extra:
         return spec
     binds = [*spec.binds, *(Bind(r, RO, optional=True, guard=False) for r in extra)]
-    _refuse_credentials(path, binds, egress)
-    return UserSpec(binds, spec.path, spec.mcp)
+    _refuse_credentials(path, binds, egress, spec.proxies)
+    return UserSpec(binds, spec.path, spec.mcp, spec.proxies)
 
 
 def _assert_path_coverage(path: Path, spec: UserSpec) -> None:
@@ -274,6 +308,7 @@ def _load(
     inner_binds: list[BindSpec] = []
     inner_dirs: list[Path] = []
     inner_mcp: list[str] = []
+    inner_proxies: list[ProxySpec] = []
     for spec_file in _entries(path, doc.get("include", []), "include"):
         # A file expanded through another branch is a duplicate. A file in the
         # active chain must reach `_load` so the cycle is reported.
@@ -287,6 +322,7 @@ def _load(
         inner_binds += inner.binds
         inner_dirs += inner.path
         inner_mcp += inner.mcp
+        inner_proxies += inner.proxies
 
     # Omitted keys represent empty lists.
     mounts = {key: _entries(path, doc.get(key, []), key) for key in _MOUNT_KEYS}
@@ -315,15 +351,21 @@ def _load(
     servers = tuple(
         dict.fromkeys([*inner_mcp, *_mcp_entries(path, doc.get("mcp", []))])
     )
+    proxies = _merge_proxies(
+        path, inner_proxies, _proxy_entries(path, doc.get("proxy", {}))
+    )
     # Check PATH coverage once after merging. Per-file checks would make diamond
     # includes depend on which branch expanded the shared file first.
 
-    _refuse_credentials(path, binds, egress)
-    return UserSpec(binds, tuple(dirs), servers)
+    _refuse_credentials(path, binds, egress, proxies)
+    return UserSpec(binds, tuple(dirs), servers, proxies)
 
 
 def _refuse_credentials(
-    path: Path, binds: list[BindSpec], egress: tuple[Backend, ...]
+    path: Path,
+    binds: list[BindSpec],
+    egress: tuple[Backend, ...],
+    proxies: tuple[ProxySpec, ...] = (),
 ) -> None:
     """Reject binds that expose a backend credential or a private key store."""
     exposure = credential_exposure(tuple(binds), egress)
@@ -341,6 +383,15 @@ def _refuse_credentials(
         if (src := getattr(spec, "path", None) or getattr(spec, "src", None))
         is not None
     ]
+    for proxy in proxies:
+        hit = credential_overlap(sources, proxy.credentials)
+        if hit is not None:
+            src, cred = hit
+            raise ValueError(
+                f"{path}: {src} would expose the {proxy.name} proxy's"
+                f" credential at {cred} -- a user bind may not name it, nor"
+                " anything containing it or inside it"
+            )
     keys = credential_overlap(sources, _refused_key_stores())
     if keys is not None:
         src, store = keys
@@ -417,6 +468,107 @@ def _mcp_entries(path: Path, raw: object) -> list[str]:
                 " server, its command, or the command's absolute path"
             )
     return list(raw)
+
+
+def _expand_path(path: Path, entry: object, key: str) -> Path:
+    if not isinstance(entry, str) or not entry.strip():
+        raise ValueError(f"{path}: {key} must be a non-empty path string")
+    if os.pathsep in entry:
+        raise ValueError(f"{path}: {key} entry {entry!r} contains {os.pathsep!r}")
+    try:
+        p = Path(entry).expanduser()
+    except RuntimeError as e:
+        raise ValueError(
+            f"{path}: {key} entry {entry!r} cannot be expanded: {e}"
+        ) from e
+    if not p.is_absolute():
+        p = path.parent / p
+    return p
+
+
+def _proxy_entries(path: Path, raw: object) -> list[ProxySpec]:
+    """Parse ``[proxy.<name>]`` tables into validated ``ProxySpec`` values."""
+    if not isinstance(raw, dict) or any(
+        not isinstance(name, str) or not isinstance(entry, dict)
+        for name, entry in raw.items()
+    ):
+        raise ValueError(f"{path}: proxy must be a table of [proxy.<name>] tables")
+    out: list[ProxySpec] = []
+    for name, entry in raw.items():
+        where = f"{path}: [proxy.{name}]"
+        unknown = sorted(set(entry) - _PROXY_KEYS)
+        if unknown:
+            raise ValueError(
+                f"{where}: unknown key(s) {', '.join(map(repr, unknown))};"
+                f" expected any of {', '.join(map(repr, sorted(_PROXY_KEYS)))}"
+            )
+        if "url_env" not in entry:
+            raise ValueError(f"{where}: missing required key 'url_env'")
+        if "allow" not in entry:
+            raise ValueError(f"{where}: missing required key 'allow'")
+        raw_allow = entry["allow"]
+        if not isinstance(raw_allow, list) or not all(
+            isinstance(item, str) for item in raw_allow
+        ):
+            raise ValueError(f"{where}: allow must be an array of route rule strings")
+        raw_headers = entry.get("allow_headers")
+        if raw_headers is None:
+            allow_headers = DEFAULT_ALLOW_HEADERS
+        elif isinstance(raw_headers, list) and all(
+            isinstance(item, str) for item in raw_headers
+        ):
+            allow_headers = tuple(raw_headers)
+        else:
+            raise ValueError(
+                f"{where}: allow_headers must be an array of header name strings"
+            )
+        config_file = (
+            _expand_path(path, entry["config_file"], f"proxy.{name}.config_file")
+            if "config_file" in entry
+            else None
+        )
+        token_file = (
+            _expand_path(path, entry["token_file"], f"proxy.{name}.token_file")
+            if "token_file" in entry
+            else None
+        )
+        try:
+            spec = ProxySpec(
+                name=name,
+                url_env=entry["url_env"],
+                allow=tuple(raw_allow),
+                upstream=entry.get("upstream"),
+                upstream_env=entry.get("upstream_env"),
+                upstream_key=entry.get("upstream_key"),
+                token_env=entry.get("token_env"),
+                token_file=token_file,
+                token_key=entry.get("token_key"),
+                config_file=config_file,
+                placeholder_env=entry.get("placeholder_env"),
+                auth_header=entry.get("auth_header", "Authorization"),
+                auth_scheme=entry.get("auth_scheme", "Bearer"),
+                allow_headers=allow_headers,
+                rpm=entry.get("rpm", DEFAULT_RPM),
+                max_body_bytes=entry.get("max_body_bytes", MAX_BODY_BYTES),
+                optional=entry.get("optional", False),
+            )
+        except (TypeError, ValueError) as e:
+            raise ValueError(f"{path}: {e}") from e
+        out.append(spec)
+    return out
+
+
+def _merge_proxies(
+    path: Path, inner: list[ProxySpec], own: list[ProxySpec]
+) -> tuple[ProxySpec, ...]:
+    merged: list[ProxySpec] = []
+    seen: set[str] = set()
+    for proxy in (*inner, *own):
+        if proxy.name in seen:
+            raise ValueError(f"{path}: duplicate proxy definition {proxy.name!r}")
+        seen.add(proxy.name)
+        merged.append(proxy)
+    return tuple(merged)
 
 
 def _dedup(paths: list[Path]) -> list[Path]:

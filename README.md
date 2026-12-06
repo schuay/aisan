@@ -94,7 +94,7 @@ $ aisan claude /path/to/repo --explain
 
 Presets cover the harness; `--binds FILE` (repeatable, TOML) covers your
 project. The keys are `ro`, `ro_optional`, `rw`, `rw_optional`, `overlay`,
-`path` entries prepended to the box PATH, and `mcp`:
+`path` entries prepended to the box PATH, `mcp`, and `[proxy.<name>]`:
 
 ```toml
 ro      = ["~/depot_tools"]
@@ -126,6 +126,16 @@ which it withheld. A host client config is one list shared by every box: an
 unattended box should not gain a channel to the outside because a server was
 added for interactive work.
 [`examples/mcp.toml`](examples/mcp.toml) shows the interactive-only split.
+
+`[proxy.<name>]` declares a host-side HTTP reverse proxy for a single-origin
+REST tool, keeping its host config or credential outside the box while exposing
+only an allowlist of `METHOD /path` routes on box loopback (`url_env`, plus
+`placeholder_env` for a placeholder or per-box proxy token). Upstreams and
+tokens may come from literal URLs, host environment variables, a raw
+`token_file`, or dotted keys in a TOML/JSON `config_file`; declared files are
+automatically protected as credentials against overlapping mounts. Set
+`optional = true` to skip a proxy when its host file or environment variable is
+absent. [`examples/proxy.toml`](examples/proxy.toml) shows a complete entry.
 
 ## Inspecting upstream traffic
 

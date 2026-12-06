@@ -23,6 +23,7 @@ from . import userbinds
 from .box import Box
 from .egress import known_credential_paths
 from .egress.base import Backend, EgressProfile, PreflightError, credential_overlap
+from .egress.reverse import DEFAULT_PORT_BASE, ProxySpec, ReverseProxyBackend
 from .explain import assembly_refusal, explain
 from .launch import exit_status, link_target
 from .presets import EGRESS_PROFILES, GRANTS
@@ -300,10 +301,11 @@ def interactive_parser(prog: str, executable: str) -> argparse.ArgumentParser:
         type=Path,
         metavar="FILE",
         action="append",
-        help="user bind spec, TOML (keys: ro, rw, overlay, path, mcp, include);"
-        " merged with the preset's binds: deeper paths win, the stricter mode"
-        " wins at one path, and entries under a preset guard are refused. `mcp`"
-        " names the host MCP servers this box may start; without it, none do."
+        help="user bind spec, TOML (keys: ro, rw, overlay, path, mcp, proxy,"
+        " include); merged with the preset's binds: deeper paths win, the"
+        " stricter mode wins at one path, and entries under a preset guard are"
+        " refused. `mcp` names the host MCP servers this box may start; without"
+        " it, none do. `proxy` declares host-side HTTP reverse proxies."
         " Repeatable (see aisan.userbinds)",
     )
     parser.add_argument(
@@ -409,6 +411,7 @@ class LauncherFlags:
     users: tuple[userbinds.UserSpec, ...] = ()
     #: The spec files as written, for the `--explain` report.
     files: tuple[Path, ...] = ()
+    proxies: tuple[ReverseProxyBackend, ...] = ()
 
     @property
     def mcp(self) -> MCPAllowlist:
@@ -441,7 +444,117 @@ class LauncherFlags:
             )
         for user in self.users:
             spec = spec.with_binds(user.binds).with_path_prefix(user.path)
+        if self.proxies:
+            try:
+                spec = spec.with_egress(list(self.proxies))
+            except ValueError as e:
+                raise LaunchRefused(f"binds proxy: {e}") from e
         return spec
+
+
+def _backend_env_names(backends: tuple[Backend, ...]) -> set[str]:
+    names: set[str] = set()
+    for backend in backends:
+        names.update(backend.client_env())
+        if backend.supports_shared_net:
+            names.update(backend.shared_client_env_description())
+    return names
+
+
+def _resolve_user_proxies(
+    users: list[userbinds.UserSpec],
+    *,
+    egress: tuple[Backend, ...],
+    unshare_net: bool,
+) -> tuple[ReverseProxyBackend, ...]:
+    """Validate and instantiate declarative ``[proxy.<name>]`` specs."""
+    specs: list[ProxySpec] = [p for user in users for p in user.proxies]
+    if not specs:
+        return ()
+
+    # Reject cross-file credential exposure before dropping any optional proxy.
+    all_sources = [
+        src
+        for user in users
+        for b in user.binds
+        if (src := getattr(b, "path", None) or getattr(b, "src", None)) is not None
+    ]
+    for proxy in specs:
+        hit = credential_overlap(all_sources, proxy.credentials)
+        if hit is not None:
+            src, cred = hit
+            raise LaunchRefused(
+                f"binds: {src} would expose the {proxy.name} proxy's credential"
+                f" at {cred} -- a user bind may not name it, nor anything"
+                " containing it or inside it"
+            )
+
+    existing_names = {b.name for b in egress}
+    seen_names: set[str] = set()
+    used_env = _backend_env_names(egress)
+    used_ports = {b.port for b in egress}
+    next_port = DEFAULT_PORT_BASE
+    is_darwin = host_platform() == "darwin"
+    transport: Transport | None = None
+    backends: list[ReverseProxyBackend] = []
+
+    for spec in specs:
+        if spec.name in existing_names:
+            raise LaunchRefused(
+                f"binds: proxy {spec.name!r} collides with an existing egress backend"
+            )
+        if spec.name in seen_names:
+            raise LaunchRefused(
+                f"binds: duplicate proxy definition {spec.name!r} across --binds files"
+            )
+        seen_names.add(spec.name)
+
+        overlap = [var for var in spec.box_env_names if var in used_env]
+        if overlap:
+            raise LaunchRefused(
+                f"binds: proxy {spec.name!r} environment variable(s)"
+                f" {', '.join(overlap)} collide with another backend"
+            )
+        used_env.update(spec.box_env_names)
+
+        if spec.optional and (missing := spec.missing_source()) is not None:
+            print(
+                f"NOTE: proxy {spec.name} skipped ({missing});"
+                " the box gets no route from it.",
+                file=sys.stderr,
+            )
+            continue
+
+        while next_port in used_ports:
+            next_port += 1
+        if next_port > 65535:
+            raise LaunchRefused("binds: no free in-box port left for proxy backends")
+        port = next_port
+        used_ports.add(port)
+        next_port += 1
+
+        if transport is None:
+            transport = upstream_transport()
+        backend = ReverseProxyBackend(spec, port=port, transport=transport)
+        if is_darwin and not backend.supports_shared_net:
+            if not unshare_net:
+                raise LaunchRefused(
+                    f"binds: proxy {backend.name} needs placeholder_env to serve"
+                    " authenticated on host networking. Drop --net or set placeholder_env."
+                )
+            raise LaunchRefused(
+                f"binds: proxy {backend.name} needs placeholder_env on macOS"
+                " Seatbelt (no Linux network namespace)."
+            )
+        if not is_darwin and not unshare_net and not backend.supports_shared_net:
+            raise LaunchRefused(
+                f"binds: proxy {backend.name} needs the box's own network or"
+                " placeholder_env; without placeholder_env it would answer"
+                " unauthenticated on host loopback. Drop --net or set placeholder_env."
+            )
+        backends.append(backend)
+
+    return tuple(backends)
 
 
 def resolve_launcher_flags(
@@ -531,8 +644,13 @@ def resolve_launcher_flags(
         except OSError as e:
             # Report unreadable files through the same launcher refusal path.
             raise LaunchRefused(f"binds: cannot read {spec_file}: {e}") from e
+    user_proxies = _resolve_user_proxies(users, egress=egress, unshare_net=unshare_net)
     return LauncherFlags(
-        tuple(profiles), tuple(resolved), tuple(users), tuple(binds or [])
+        tuple(profiles),
+        tuple(resolved),
+        tuple(users),
+        tuple(binds or []),
+        user_proxies,
     )
 
 
