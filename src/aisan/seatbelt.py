@@ -615,8 +615,7 @@ class SeatbeltSandbox:
         if hit is not None:
             src, path = hit
             raise ValueError(
-                f"mount {src} would republish the sealed directory {path} under"
-                " a second name, where the seal does not reach"
+                f"mount {src} exposes sealed directory {path} under another path"
             )
         mounts = [m for m in self.resolve() if m.op != "seal-ro"]
         symlinks = self._pinned_symlinks()

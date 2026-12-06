@@ -452,7 +452,7 @@ def test_a_plain_bind_at_an_alias_of_a_seal_is_refused(tmp_path):
     )
     boxed.tree()
     assert boxed.sealed_exposure() == (alias, wts)
-    with pytest.raises(ValueError, match="republish the sealed directory"):
+    with pytest.raises(ValueError, match="exposes sealed directory"):
         boxed.wrapper()
 
 

@@ -97,7 +97,7 @@ def test_gerrit_egress_profile_refuses_shared_net_and_darwin(monkeypatch, tmp_pa
     assert "gerrit" in EGRESS_PROFILES
 
     monkeypatch.setattr("aisan.session.host_platform", lambda: "linux")
-    with pytest.raises(LaunchRefused, match="Drop --net"):
+    with pytest.raises(LaunchRefused, match="cannot be used with --net"):
         resolve_launcher_flags(
             tmp_path,
             base_egress=(),

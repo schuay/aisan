@@ -231,7 +231,7 @@ def test_a_refused_bind_spec_stops_the_launch(tmp_path, command):
         env=env,
     )
     assert result.returncode == 2
-    assert str(bad) in result.stderr and "not covered" in result.stderr
+    assert str(bad) in result.stderr and "not inside any mounted" in result.stderr
 
 
 @pytest.mark.parametrize("command", ["claude", "codex", "opencode"])
@@ -279,7 +279,7 @@ def test_a_profile_that_finds_nothing_says_so(tmp_path, command):
     result = _cli(tmp_path, [command, "--egress", "v8-rbe", "--explain", str(repo)])
 
     assert result.returncode == 0, result.stderr
-    assert "v8-rbe found nothing" in result.stderr
+    assert "skipping egress profile v8-rbe" in result.stderr
     assert "rbe.sock" not in result.stdout
 
 
@@ -322,7 +322,7 @@ def test_the_shared_net_profile_is_the_one_that_survives_net(tmp_path, command):
     assert result.returncode == 0, result.stderr
     assert "chrome_infra" in result.stdout
     assert "SISO_CREDENTIAL_HELPER=luci-auth" in result.stdout
-    assert "luci credential" in result.stderr
+    assert "full LUCI account access" in result.stderr
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="the grant is empty off Darwin")
@@ -381,7 +381,7 @@ def test_the_two_rbe_profiles_are_mutually_exclusive(tmp_path, command):
     )
 
     assert "REFUSED" in result.stdout + result.stderr
-    assert "expose the rbe backend's credential" in result.stdout + result.stderr
+    assert "expose rbe backend credential" in result.stdout + result.stderr
 
     assert result.returncode == 2, result.stdout + result.stderr
 
@@ -440,7 +440,7 @@ def test_an_unselected_server_cannot_refuse_the_launch(tmp_path, command):
     result = _cli(tmp_path, [command, "--explain", str(repo)])
 
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "withheld" in result.stderr
+    assert "MCP servers disabled" in result.stderr
     assert "ghost (aisan-definitely-absent-mcp)" in result.stderr
 
 
@@ -457,7 +457,7 @@ def test_a_spec_entry_naming_no_declaration_is_a_note_not_a_refusal(tmp_path, co
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert "typoed-name" in result.stderr
-    assert "name no local stdio server this host declares" in result.stderr
+    assert "no enabled local stdio server" in result.stderr
 
 
 def test_a_missing_client_binary_is_reported_on_stderr(tmp_path):
@@ -480,8 +480,8 @@ def test_a_missing_client_binary_is_reported_on_stderr(tmp_path):
         env=env,
     )
     assert result.returncode == 2, result.stdout + result.stderr
-    assert "no `claude` on PATH" in result.stderr
-    assert "no `claude` on PATH" not in result.stdout
+    assert "claude not found on PATH" in result.stderr
+    assert "claude not found on PATH" not in result.stdout
 
 
 async def test_the_run_path_routes_an_assembly_refusal_to_return_2(
@@ -623,7 +623,7 @@ async def test_a_credential_written_inside_a_box_refuses_the_next_launch(
     assert not started
     err = capsys.readouterr().err
     assert str(planted) in err
-    assert "delete the file" in err
+    assert "Delete it" in err
 
 
 def test_git_config_binds_only_the_file_never_the_credential_store(
@@ -726,7 +726,7 @@ def test_a_grant_this_host_lacks_says_so(tmp_path, command):
     )
 
     assert result.returncode == 0, result.stderr
-    assert "grant depot_tools found nothing" in result.stderr
+    assert "skipping grant depot_tools" in result.stderr
     assert "DEPOT_TOOLS_UPDATE" not in result.stdout
 
 

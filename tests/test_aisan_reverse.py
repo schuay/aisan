@@ -307,7 +307,7 @@ url_env = "SIDECAR_SERVER"
 allow = ["GET /api/docs"]
 """
     )
-    with pytest.raises(ValueError, match="would expose the sidecar proxy's credential"):
+    with pytest.raises(ValueError, match="would expose sidecar proxy credential"):
         load(bad, egress=())
 
 
@@ -359,14 +359,12 @@ allow = ["GET /ping"]
     )
     assert [b.name for b in flags.proxies] == ["sidecar", "paste"]
     assert [b.port for b in flags.proxies] == [DEFAULT_PORT_BASE, DEFAULT_PORT_BASE + 1]
-    assert "proxy absent skipped" in capsys.readouterr().err
+    assert "skipping proxy absent" in capsys.readouterr().err
 
     # Cross-file credential exposure is refused even for an optional proxy.
     leak = tmp_path / "leak.toml"
     leak.write_text(f'ro = ["{tmp_path}"]\n')
-    with pytest.raises(
-        LaunchRefused, match="would expose the absent proxy's credential"
-    ):
+    with pytest.raises(LaunchRefused, match="would expose absent proxy credential"):
         resolve_launcher_flags(
             tmp_path,
             base_egress=(),

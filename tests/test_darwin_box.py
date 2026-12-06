@@ -1062,7 +1062,7 @@ async def test_darwin_run_interactive_warns_on_allow_local_loopback(tmp_path, ca
     )
     assert rc == 0
     err = capsys.readouterr().err
-    assert "WARNING: box allows localhost TCP on macOS" in err
+    assert "WARNING: localhost TCP allowed on macOS" in err
 
 
 @pytest.mark.live

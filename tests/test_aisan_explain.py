@@ -293,7 +293,7 @@ def test_a_credential_exposing_spec_renders_as_a_refusal(tmp_path):
     )
     text = explain(Box(spec, box_id="t"), inputs=())
     assert "BOX ASSEMBLY REFUSED" in text
-    assert "would expose the anthropic backend" in text
+    assert "would expose anthropic backend" in text
 
 
 def test_a_bind_at_the_fixed_system_surface_renders_as_a_refusal(tmp_path):

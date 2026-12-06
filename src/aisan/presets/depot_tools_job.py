@@ -202,9 +202,8 @@ def v8_rbe_shared_net(_root: Path) -> EgressProfile:
         binds=(Bind(LUCI_STORE, RO),),
         env=(("SISO_CREDENTIAL_HELPER", "luci-auth"),),
         notice=(
-            f"WARNING: {LUCI_STORE} is mounted in the box: the session holds a"
-            " luci credential that resolves to your full account, chromium-review"
-            " included, for as long as it runs."
+            f"WARNING: {LUCI_STORE} is mounted in the box"
+            " (full LUCI account access, including chromium-review)."
         ),
     )
 

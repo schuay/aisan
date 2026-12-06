@@ -137,8 +137,8 @@ def share_state_dir(state: Path) -> Iterator[StateLease]:
                 # Sessions hold the lock shared; older releases held it
                 # exclusively and repoint the links of any other session.
                 raise StateBusyError(
-                    f"a session of an older aisan is running with state"
-                    f" directory {state}; exit it first"
+                    f"state directory {state} is locked by an older aisan"
+                    " session; exit it first"
                 ) from e
             if lease.alone():
                 # A killed session leaves its links behind.

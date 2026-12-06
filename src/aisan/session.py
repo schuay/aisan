@@ -361,31 +361,22 @@ def mcp_notice(mcp: SessionMCP) -> str | None:
     """
     lines: list[str] = []
     if mcp.enabled:
-        lines.append(
-            f"NOTE: {len(mcp.names)} host MCP server(s) start inside the box:"
-            f" {', '.join(mcp.names)}."
-        )
+        lines.append(f"NOTE: MCP servers enabled in box: {', '.join(mcp.names)}")
         if mcp.env_names:
             lines.append(
-                "      Declared environment values travel with them"
-                f" ({', '.join(mcp.env_names)}); any credential there is readable"
-                " in the box."
+                f"      env vars passed through for {', '.join(mcp.env_names)}"
+                " (any credentials in env are readable in box)"
             )
     if mcp.withheld:
         withheld = ", ".join(f"{name} ({command})" for name, command in mcp.withheld)
         lines.append(
-            f"NOTE: {len(mcp.withheld)} host MCP server(s) withheld; no bind"
-            f" spec names them: {withheld}."
-        )
-        lines.append(
-            "      Name one in a --binds spec's `mcp` key to start it in the"
-            " box, by server name, command, or the command's full path."
+            f"NOTE: MCP servers disabled: {withheld}"
+            " (add to `mcp` in --binds to enable)"
         )
     if mcp.unmatched:
         lines.append(
-            "NOTE: bind spec `mcp` entries name no local stdio server this host"
-            f" declares: {', '.join(mcp.unmatched)}. Nothing starts for them;"
-            " a remote or disabled declaration is never imported."
+            "NOTE: unmatched `mcp` entries (no enabled local stdio server):"
+            f" {', '.join(mcp.unmatched)}"
         )
     return "\n".join(lines) or None
 
@@ -484,9 +475,7 @@ def _resolve_user_proxies(
         if hit is not None:
             src, cred = hit
             raise LaunchRefused(
-                f"binds: {src} would expose the {proxy.name} proxy's credential"
-                f" at {cred} -- a user bind may not name it, nor anything"
-                " containing it or inside it"
+                f"binds: {src} would expose {proxy.name} proxy credential {cred}"
             )
 
     existing_names = {b.name for b in egress}
@@ -519,8 +508,7 @@ def _resolve_user_proxies(
 
         if spec.optional and (missing := spec.missing_source()) is not None:
             print(
-                f"NOTE: proxy {spec.name} skipped ({missing});"
-                " the box gets no route from it.",
+                f"NOTE: skipping proxy {spec.name} ({missing})",
                 file=sys.stderr,
             )
             continue
@@ -539,18 +527,17 @@ def _resolve_user_proxies(
         if is_darwin and not backend.supports_shared_net:
             if not unshare_net:
                 raise LaunchRefused(
-                    f"binds: proxy {backend.name} needs placeholder_env to serve"
-                    " authenticated on host networking. Drop --net or set placeholder_env."
+                    f"binds: proxy {backend.name} requires placeholder_env with"
+                    " --net (otherwise unauthenticated on host networking)"
                 )
             raise LaunchRefused(
-                f"binds: proxy {backend.name} needs placeholder_env on macOS"
-                " Seatbelt (no Linux network namespace)."
+                f"binds: proxy {backend.name} requires placeholder_env on macOS"
+                " Seatbelt (no Linux network namespace)"
             )
         if not is_darwin and not unshare_net and not backend.supports_shared_net:
             raise LaunchRefused(
-                f"binds: proxy {backend.name} needs the box's own network or"
-                " placeholder_env; without placeholder_env it would answer"
-                " unauthenticated on host loopback. Drop --net or set placeholder_env."
+                f"binds: proxy {backend.name} requires placeholder_env with"
+                " --net (otherwise unauthenticated on host loopback)"
             )
         backends.append(backend)
 
@@ -579,8 +566,7 @@ def resolve_launcher_flags(
         if not profile:
             # Optional profiles may be unavailable for this repository.
             print(
-                f"NOTE: egress profile {name} found nothing to serve in {repo};"
-                " the box gets no route from it.",
+                f"NOTE: skipping egress profile {name} (nothing to serve in {repo})",
                 file=sys.stderr,
             )
             continue
@@ -596,8 +582,9 @@ def resolve_launcher_flags(
             if unsupported:
                 if not unshare_net:
                     raise LaunchRefused(
-                        f"--egress {name} needs an isolated box: {', '.join(unsupported)}"
-                        " cannot serve unauthenticated on host networking. Drop --net."
+                        f"--egress {name} cannot be used with --net"
+                        f" ({', '.join(unsupported)} would be unauthenticated"
+                        " on host networking)"
                     )
                 raise LaunchRefused(
                     f"--egress {name}: {', '.join(unsupported)} requires a Linux"
@@ -607,9 +594,9 @@ def resolve_launcher_flags(
             stranded = [b.name for b in profile.backends if not b.supports_shared_net]
             if stranded and not unshare_net:
                 raise LaunchRefused(
-                    f"--egress {name} needs the box's own network: {', '.join(stranded)}"
-                    " would otherwise answer on the host's loopback, unauthenticated."
-                    " Drop --net."
+                    f"--egress {name} cannot be used with --net"
+                    f" ({', '.join(stranded)} would be unauthenticated on"
+                    " host loopback)"
                 )
         if profile.notice:
             print(profile.notice, file=sys.stderr)
@@ -622,8 +609,7 @@ def resolve_launcher_flags(
         if not grant:
             # An unavailable optional tool grant doesn't prevent launching.
             print(
-                f"NOTE: grant {name} found nothing on this host;"
-                " the box gets none of it.",
+                f"NOTE: skipping grant {name} (not found on host)",
                 file=sys.stderr,
             )
             continue
@@ -737,11 +723,7 @@ async def run_interactive(
         return 2 if refused else 0
 
     if found_binary is None:
-        tool = "sandbox-exec" if is_darwin else "bwrap"
-        print(
-            f"no `{executable}` on PATH: this would be an exec failure inside {tool}",
-            file=sys.stderr,
-        )
+        print(f"{executable} not found on PATH", file=sys.stderr)
         return 2
     # A credential planted in persistent state would enter every later box read-write.
     planted = planted_credentials(
@@ -751,13 +733,9 @@ async def run_interactive(
     )
     if planted:
         print(
-            "refused: the state directory holds a credential written inside a"
-            f" box: {', '.join(map(str, planted))}\n"
-            "aisan never writes these; a session with host networking logged in"
-            " from inside the box, and every later box for this repository"
-            " would get that credential rw.\n"
-            "delete the file, then log in on the HOST if the login is one you"
-            " want.",
+            f"refused: unexpected credential in state dir: {', '.join(map(str, planted))}\n"
+            "Delete it (likely written by an in-box login; future boxes would"
+            " mount it rw) and log in on the host instead.",
             file=sys.stderr,
         )
         return 2
@@ -770,9 +748,9 @@ async def run_interactive(
             async with Box(spec, box_id=box_id(client, repo), lease=lease) as box:
                 if not box.spec.unshare_net:
                     print(
-                        "WARNING: box shares host networking: internet, LAN/VPN, and"
-                        " host-local services are reachable; configured model"
-                        " credential files are not mounted.",
+                        "WARNING: host networking enabled (box can reach internet,"
+                        " LAN/VPN, and localhost; model credentials are not"
+                        " mounted).",
                         file=sys.stderr,
                     )
                 elif (
@@ -781,9 +759,9 @@ async def run_interactive(
                     and box.spec.allow_local_loopback
                 ):
                     print(
-                        "WARNING: box allows localhost TCP on macOS: external"
-                        " networks and DNS are blocked, but unauthenticated"
-                        " host-local TCP services on 127.0.0.1/::1 are reachable.",
+                        "WARNING: localhost TCP allowed on macOS (external"
+                        " network/DNS blocked, but 127.0.0.1/::1 services are"
+                        " reachable).",
                         file=sys.stderr,
                     )
                 if notice:

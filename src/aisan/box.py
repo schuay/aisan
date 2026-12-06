@@ -635,9 +635,8 @@ class Box:
         if hit is not None:
             src, path = hit
             raise ValueError(
-                f"box {self.box_id}: mount {src} would republish the sealed"
-                f" directory {path} under a second name, where the seal does"
-                " not reach"
+                f"box {self.box_id}: mount {src} exposes sealed directory"
+                f" {path} under another path"
             )
 
         # Check paths kept out by subtraction against the finished mount list,
@@ -646,7 +645,7 @@ class Box:
         # call per group walks the mount list once for all of that group's
         # paths and still names the one it found.
         egress = self.spec.egress
-        groups = [("path declared confidential", self.spec.confidential)]
+        groups = [("confidential path", self.spec.confidential)]
         if self.platform == "darwin":
             from .userbinds import _refused_key_stores
 
@@ -655,15 +654,13 @@ class Box:
                 # With `securityd` reachable, a readable Keychain database is
                 # enough to query its items.
                 groups.append(("system Keychain", (_SYSTEM_KEYCHAINS,)))
-        groups += [(f"{b.name} backend's credential", b.credentials) for b in egress]
+        groups += [(f"{b.name} backend credential", b.credentials) for b in egress]
         for what, paths in groups:
             hit = sandbox.exposed_path(paths)
             if hit is not None:
                 src, target = hit
                 raise ValueError(
-                    f"box {self.box_id}: mount {src} would expose the {what}"
-                    f" at {target} -- it stays out of the box by subtraction,"
-                    " and this mount undoes that"
+                    f"box {self.box_id}: mount {src} would expose {what} at {target}"
                 )
         return sandbox
 

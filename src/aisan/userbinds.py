@@ -269,9 +269,8 @@ def _assert_path_coverage(path: Path, spec: UserSpec) -> None:
     for d in spec.path:
         if not any(Path(os.path.normpath(d)).is_relative_to(m) for m in mounted):
             raise ValueError(
-                f"{path}: path entry {d} is not covered by any ro, rw or overlay"
-                " entry in the spec or its includes -- a PATH directory the box"
-                " does not mount resolves nothing"
+                f"{path}: path entry {d} is not inside any mounted directory"
+                " (ro, rw, or overlay)"
             )
 
 
@@ -330,9 +329,7 @@ def _load(
         both = [str(p) for p in first if p in second]
         if both:
             # One path cannot have two modes within the same file.
-            raise ValueError(
-                f"{path}: {both[0]} appears in both {a} and {b} -- pick one"
-            )
+            raise ValueError(f"{path}: {both[0]} listed in both {a} and {b}")
 
     # Spec mounts are plain: another spec entry may sit below any of them.
     binds: list[BindSpec] = [*inner_binds]
@@ -372,9 +369,7 @@ def _refuse_credentials(
     if exposure is not None:
         src, backend, cred = exposure
         raise ValueError(
-            f"{path}: {src} would expose the {backend.name} backend's"
-            f" credential at {cred} -- a user bind may not name it, nor"
-            " anything containing it or inside it"
+            f"{path}: {src} would expose {backend.name} backend credential {cred}"
         )
     # Also protect credentials belonging to backends absent from this box.
     sources = [
@@ -388,26 +383,16 @@ def _refuse_credentials(
         if hit is not None:
             src, cred = hit
             raise ValueError(
-                f"{path}: {src} would expose the {proxy.name} proxy's"
-                f" credential at {cred} -- a user bind may not name it, nor"
-                " anything containing it or inside it"
+                f"{path}: {src} would expose {proxy.name} proxy credential {cred}"
             )
     keys = credential_overlap(sources, _refused_key_stores())
     if keys is not None:
         src, store = keys
-        raise ValueError(
-            f"{path}: {src} would expose the private key store at {store} --"
-            " a user bind may not name it, nor anything containing it or"
-            " inside it"
-        )
+        raise ValueError(f"{path}: {src} would expose private key store {store}")
     other = credential_overlap(sources, known_credential_paths())
     if other is not None:
         src, cred = other
-        raise ValueError(
-            f"{path}: {src} would expose the credential at {cred} -- it belongs"
-            " to a backend this box does not carry, but a box that can read it"
-            " can use it"
-        )
+        raise ValueError(f"{path}: {src} would expose credential {cred}")
 
 
 def _entries(path: Path, raw: object, key: str) -> list[Path]:
@@ -464,8 +449,8 @@ def _mcp_entries(path: Path, raw: object) -> list[str]:
             raise ValueError(f"{path}: mcp entry {entry!r} contains {os.pathsep!r}")
         if "/" in entry and not Path(entry).expanduser().is_absolute():
             raise ValueError(
-                f"{path}: mcp entry {entry!r} is a relative path -- name the"
-                " server, its command, or the command's absolute path"
+                f"{path}: mcp entry {entry!r} cannot be a relative path"
+                " (use server name, command name, or absolute path)"
             )
     return list(raw)
 

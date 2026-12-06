@@ -47,7 +47,7 @@ def test_ro_optional_is_a_second_spelling_of_ro(tmp_path):
 
 def test_a_path_in_rw_and_rw_optional_is_refused(tmp_path):
     f = _spec_file(tmp_path, 'rw = ["/a"]\nrw_optional = ["/a"]\n')
-    with pytest.raises(ValueError, match="appears in both rw and rw_optional"):
+    with pytest.raises(ValueError, match="listed in both rw and rw_optional"):
         load(f, egress=())
 
 
@@ -122,7 +122,7 @@ def test_malformed_entries_are_refused(tmp_path, value, why):
     ],
 )
 def test_a_path_in_two_mount_keys_is_refused(tmp_path, text, match):
-    with pytest.raises(ValueError, match=f"appears in {match}"):
+    with pytest.raises(ValueError, match=f"listed in {match}"):
         load(_spec_file(tmp_path, text), egress=())
 
 
@@ -331,13 +331,15 @@ def test_a_path_entry_may_be_covered_by_any_mount_key(tmp_path, mount):
 
 def test_a_path_entry_no_mount_covers_is_refused(tmp_path):
     f = _spec_file(tmp_path, 'ro = ["/tools"]\npath = ["/elsewhere"]\n')
-    with pytest.raises(ValueError, match="not covered by any ro, rw or overlay"):
+    with pytest.raises(
+        ValueError, match=r"not inside any mounted directory \(ro, rw, or overlay\)"
+    ):
         load(f, egress=())
 
 
 def test_a_sibling_prefix_does_not_cover_a_path_entry(tmp_path):
     f = _spec_file(tmp_path, 'ro = ["/tools"]\npath = ["/toolsx"]\n')
-    with pytest.raises(ValueError, match="not covered"):
+    with pytest.raises(ValueError, match="not inside any mounted directory"):
         load(f, egress=())
 
 
@@ -456,7 +458,7 @@ def test_a_path_entry_may_not_smuggle_a_second_dir_with_a_colon(tmp_path):
 def test_a_path_entry_cannot_dotdot_escape_its_covering_mount(tmp_path):
 
     f = _spec_file(tmp_path, 'ro = ["/tools"]\npath = ["/tools/bin/../../../etc"]\n')
-    with pytest.raises(ValueError, match="not covered"):
+    with pytest.raises(ValueError, match="not inside any mounted directory"):
         load(f, egress=())
 
 
@@ -525,7 +527,7 @@ def test_diamond_included_mount_covers_a_path_regardless_of_include_order(tmp_pa
 def test_a_path_entry_no_file_in_the_tree_mounts_is_uncovered(tmp_path):
 
     f = _spec_file(tmp_path, 'ro = ["/tools"]\npath = ["/elsewhere/bin"]\n')
-    with pytest.raises(ValueError, match="not covered"):
+    with pytest.raises(ValueError, match="not inside any mounted directory"):
         load(f, egress=())
 
 

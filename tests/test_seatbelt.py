@@ -381,7 +381,7 @@ def test_exposure_and_seal_checks_catch_leaks_including_case_and_system_literals
         root=wt,
         binds=(Seal(sealed), Bind(alias, RO)),
     )
-    with pytest.raises(ValueError, match="republish the sealed directory"):
+    with pytest.raises(ValueError, match="exposes sealed directory"):
         sb_seal_leak.render_sbpl()
 
 

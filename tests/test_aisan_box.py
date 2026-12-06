@@ -414,7 +414,7 @@ def test_a_spec_bind_containing_a_credential_is_refused(tmp_path):
     spec = _spec(wt, egress=(b,), binds=(Bind(creds_dir, RO),))
     box = Box(spec, box_id=str(tmp_path / "j"))
 
-    with box.staged(), pytest.raises(ValueError, match="would expose the fake backend"):
+    with box.staged(), pytest.raises(ValueError, match="would expose fake backend"):
         box.wrapper()
 
 
@@ -425,7 +425,7 @@ def test_a_root_containing_a_credential_is_refused(tmp_path):
     root = tmp_path / "home"
     root.mkdir()
     box = Box(_spec(root, egress=(b,)), box_id=str(tmp_path / "j"))
-    with box.staged(), pytest.raises(ValueError, match="would expose the fake backend"):
+    with box.staged(), pytest.raises(ValueError, match="would expose fake backend"):
         box.wrapper()
 
 
@@ -466,7 +466,7 @@ def test_a_credential_reachable_through_the_system_surface_is_refused(
     b = _FakeBackend()
     b.credentials = (home / ".config" / "chrome_infra",)
     box = Box(_spec(worktree, egress=(b,)), box_id=str(tmp_path / "j"))
-    with box.staged(), pytest.raises(ValueError, match="would expose the fake backend"):
+    with box.staged(), pytest.raises(ValueError, match="would expose fake backend"):
         box.wrapper()
 
 
@@ -482,7 +482,7 @@ def test_a_home_tmpfs_does_not_excuse_a_spec_bind_of_the_credential(
         worktree, egress=(b,), binds=(Bind(cred, RO),), tmpfs=((str(home), 1 << 20),)
     )
     box = Box(spec, box_id=str(tmp_path / "j"))
-    with box.staged(), pytest.raises(ValueError, match="would expose the fake backend"):
+    with box.staged(), pytest.raises(ValueError, match="would expose fake backend"):
         box.wrapper()
 
 
@@ -498,7 +498,7 @@ def test_binding_one_file_inside_a_credential_store_is_refused(tmp_path, monkeyp
         worktree, egress=(b,), binds=(Bind(token, RO),), tmpfs=((str(home), 1 << 20),)
     )
     box = Box(spec, box_id=str(tmp_path / "j"))
-    with box.staged(), pytest.raises(ValueError, match="would expose the fake backend"):
+    with box.staged(), pytest.raises(ValueError, match="would expose fake backend"):
         box.wrapper()
 
 
@@ -514,7 +514,7 @@ def test_the_check_models_the_system_surface_by_source_not_by_name(
     b = _FakeBackend()
     b.credentials = (host / "creds" / "k.json",)
     box = Box(_spec(wt, egress=(b,)), box_id=str(tmp_path / "j"))
-    with box.staged(), pytest.raises(ValueError, match="would expose the fake backend"):
+    with box.staged(), pytest.raises(ValueError, match="would expose fake backend"):
         box.wrapper()
 
 
@@ -538,7 +538,7 @@ def test_masking_follows_the_destination_not_the_source(tmp_path):
         _spec(wt, egress=(b,), binds=(BindOver(store, d),), tmpfs=hide_creds),
         box_id=str(tmp_path / "j"),
     )
-    with aliased.staged(), pytest.raises(ValueError, match="would expose the fake"):
+    with aliased.staged(), pytest.raises(ValueError, match="would expose fake"):
         aliased.wrapper()
 
     # Bound at its own name, the same tmpfs lands below the bind and masks it.
@@ -563,7 +563,7 @@ def test_a_bind_of_the_adc_store_is_refused_for_a_vertex_box(tmp_path, monkeypat
     b = VertexBackend(rpm=1, project="p", location="l", models=("m",), fetch=object())
     spec = _spec(wt, egress=(b,), binds=(Bind(gcloud, RO),))
     box = Box(spec, box_id=str(tmp_path / "j"))
-    with box.staged(), pytest.raises(ValueError, match="would expose the vertex"):
+    with box.staged(), pytest.raises(ValueError, match="would expose vertex"):
         box.wrapper()
 
 
@@ -664,7 +664,7 @@ def test_a_spec_bind_at_the_private_root_conflicts_with_the_seal(tmp_path, monke
     ("guard", "refusal", "message"),
     [
         (False, GuardViolation, "below"),
-        (True, ValueError, "republish the sealed directory"),
+        (True, ValueError, "exposes sealed directory"),
     ],
     ids=["plain", "guard"],
 )
@@ -765,7 +765,7 @@ def test_a_launcher_alias_cannot_republish_a_sealed_directory(tmp_path, monkeypa
     _launcher(monkeypatch, *(b for b in binds if b.path != alias))
     box.wrapper()
     _launcher(monkeypatch, *binds)
-    with pytest.raises(ValueError, match="republish the sealed directory"):
+    with pytest.raises(ValueError, match="exposes sealed directory"):
         box.wrapper()
 
 
@@ -786,7 +786,7 @@ def test_a_confidential_path_is_refused_under_any_mount(tmp_path, monkeypatch):
         _spec(work, confidential=(secret.parent,), binds=(Bind(outside, RO),)),
         box_id=str(tmp_path / "leaky"),
     )
-    with pytest.raises(ValueError, match="path declared confidential"):
+    with pytest.raises(ValueError, match="confidential path"):
         leaky.wrapper()
 
 
@@ -828,7 +828,7 @@ def test_an_alias_bind_publishes_what_the_canonical_seal_hides(tmp_path):
         env=(("PATH", "/usr/bin"),),
         use_cgroup=False,
     )
-    with pytest.raises(ValueError, match="republish the sealed directory"):
+    with pytest.raises(ValueError, match="exposes sealed directory"):
         sealed.wrapper()
 
 

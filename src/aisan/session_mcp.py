@@ -320,8 +320,7 @@ def mcp_ro_binds(
     hit = credential_overlap(out, known_credential_paths())
     if hit is not None:
         raise ValueError(
-            f"MCP launcher bind {hit[0]} would expose the credential store"
-            f" {hit[1]}, and is refused"
+            f"MCP launcher bind {hit[0]} would expose credential store {hit[1]}"
         )
     return out
 

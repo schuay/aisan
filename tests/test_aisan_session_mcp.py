@@ -574,8 +574,7 @@ def test_a_remote_or_disabled_declaration_reads_as_unimportable_not_unknown(tmp_
     assert imported.unmatched == ("linear", "off")
     # Naming one of these is not a typo, and the notice must not imply it is.
     notice = mcp_notice(imported)
-    assert "no local stdio server" in notice
-    assert "remote or disabled declaration is never imported" in notice
+    assert "no enabled local stdio server" in notice
 
 
 def test_the_wildcard_is_never_reported_as_naming_nothing(tmp_path):
@@ -656,10 +655,10 @@ def test_the_notice_reports_withheld_servers_and_unnamed_entries():
 
     notice = mcp_notice(config)
 
-    assert "1 host MCP server(s) withheld" in notice
+    assert "MCP servers disabled" in notice
     assert "nvim (/opt/nvim-mcp/bin/nv)" in notice
     assert "typo" in notice
-    assert "start inside the box" not in notice
+    assert "MCP servers enabled" not in notice
 
 
 def test_the_notice_is_absent_when_the_host_declares_nothing():
@@ -678,7 +677,7 @@ def test_the_import_notice_names_the_servers_and_the_env_carriers():
     notice = mcp_notice(config)
 
     assert "plain" in notice
-    assert "2 host MCP server(s)" in notice
+    assert "MCP servers enabled in box:" in notice
 
     assert notice.count("tokened") == 2
     assert "readable" in notice
