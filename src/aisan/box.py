@@ -36,6 +36,7 @@ from typing import Self
 from . import seatbelt as _seatbelt
 from .egress import known_credential_paths
 from .egress.base import Backend, BackendActivation, credential_overlap
+from .gitbinds import append_git_config
 from .private import private_root
 from .runtime import (
     cleanup_runtime_dir,
@@ -505,6 +506,7 @@ class Box:
                     env.update(backend.direct_unix_client_env(self.runtime_dir))
                 else:
                     env.update(backend.client_env())
+                append_git_config(env, backend.git_config())
         return env
 
     def _sandbox(self) -> SandboxBackend:

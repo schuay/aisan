@@ -155,6 +155,14 @@ class Backend(abc.ABC):
         """
         return {}
 
+    def git_config(self) -> tuple[tuple[str, str], ...]:
+        """Return Git configuration entries for the isolated box.
+
+        ``Box`` numbers these after the preset's own ``GIT_CONFIG_*`` entries.
+        Setting those variables in ``client_env`` would replace the preset's.
+        """
+        return ()
+
     def direct_unix_client_env(self, runtime_dir: Path) -> dict[str, str]:
         """Return client environment variables when dialing `socket_path` directly."""
         return self.client_env()

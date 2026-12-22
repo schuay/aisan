@@ -152,7 +152,7 @@ def _read_config_value(path: Path, dotted_key: str) -> str:
     return cursor.strip()
 
 
-def _read_token_file(path: Path) -> str:
+def read_token_file(path: Path) -> str:
     try:
         raw = path.read_text(encoding="utf-8").strip()
     except UnicodeDecodeError as e:
@@ -397,7 +397,7 @@ class ReverseProxyBackend(Backend):
         if spec.token_env is not None:
             return _read_token_env(spec.token_env)
         if spec.token_file is not None:
-            return _read_token_file(spec.token_file)
+            return read_token_file(spec.token_file)
         assert spec.config_file is not None and spec.token_key is not None
         return _validate_secret(
             _read_config_value(spec.config_file, spec.token_key),

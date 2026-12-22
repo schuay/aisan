@@ -13,6 +13,8 @@ their in-tree `.git` directory. `git_binds` documents the complete policy.
 from __future__ import annotations
 
 import logging
+import subprocess
+from collections.abc import Iterable
 from pathlib import Path
 
 from .sandbox import RO, RW, Bind, BindSpec, EnsurePath, Seal
@@ -37,6 +39,17 @@ GC_ENV = (
     ("GIT_CONFIG_KEY_2", "gc.worktreePruneExpire"),
     ("GIT_CONFIG_VALUE_2", "never"),
 )
+
+
+def append_git_config(env: dict[str, str], entries: Iterable[tuple[str, str]]) -> None:
+    """Add entries to ``env`` after its existing ``GIT_CONFIG_*`` entries."""
+    count = int(env.get("GIT_CONFIG_COUNT", "0"))
+    for key, value in entries:
+        env[f"GIT_CONFIG_KEY_{count}"] = key
+        env[f"GIT_CONFIG_VALUE_{count}"] = value
+        count += 1
+        env["GIT_CONFIG_COUNT"] = str(count)
+
 
 # Dependency symlinks usually appear at the root or below `third_party`. Scan one
 # extra level without traversing the entire checkout.
@@ -325,6 +338,33 @@ def _git_layout(worktree: Path) -> tuple[Path, Path, Path] | None:
             f"name {gitfile}; refusing to bind a repo this worktree does not own"
         )
     return gitfile, private, main_git
+
+
+def origin_url(worktree: Path) -> str | None:
+    """Return the URL of `worktree`'s `origin` remote, or None.
+
+    Read only the repository's own config file, which `git_binds` pins read-only
+    in the box. `--file` also ignores includes, which could name writable files.
+    """
+    layout = _git_layout(worktree)
+    config = (layout[2] if layout is not None else worktree / ".git") / "config"
+    if not config.is_file():
+        return None
+    result = subprocess.run(
+        [
+            "git",
+            "config",
+            "--file",
+            str(config.resolve()),
+            "--get",
+            "remote.origin.url",
+        ],
+        cwd="/",
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return result.stdout.strip() or None
 
 
 def git_host_files(

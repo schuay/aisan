@@ -79,7 +79,16 @@ See [examples/depot_tools.toml](examples/depot_tools.toml),
 - `--egress NAME`: optional host-side proxies for tools in the repo:
   - `v8-rbe` — plaintext HTTP/2 REAPI proxy for Siso
   - `gerrit` (Linux) — restricted Gerrit/git-fetch proxy using host LUCI auth
+  - `github` (Linux): `git fetch` from the repo's GitHub `origin`
+  - `github-push` (Linux): also `git push` to any branch or tag of `origin`
   - `v8-rbe-with-net-unsafe` — mounts `~/.config/chrome_infra` directly for `--net` sessions
+
+The `github` profiles work with existing SSH or HTTPS remotes. They read a token
+from `~/.config/aisan/github-token` (mode 0600) on the host. Use a fine-grained
+token limited to the repositories you need, with only Contents access. Fetching a
+public repo needs no token. With `github-push`, an agent can publish anything it
+can read in the box and can force-push or delete refs, subject to the repo's
+branch protection.
 
 ### Inspecting upstream traffic
 

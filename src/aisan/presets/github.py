@@ -1,0 +1,31 @@
+# Copyright 2026 The aisan developers
+# SPDX-License-Identifier: MIT
+
+"""Egress profiles for git access to the launched repository's GitHub origin."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from ..egress.base import EgressProfile
+from ..gitbinds import origin_url
+
+
+def _profile(root: Path, *, push: bool) -> EgressProfile:
+    from ..egress.github import GitHubBackend, repo_from_url
+
+    url = origin_url(root)
+    repo = repo_from_url(url) if url else None
+    if repo is None:
+        return EgressProfile()
+    return EgressProfile(backends=(GitHubBackend((repo,), push=push),))
+
+
+def github(root: Path) -> EgressProfile:
+    """Allow fetches from the GitHub repository that ``origin`` names."""
+    return _profile(root, push=False)
+
+
+def github_push(root: Path) -> EgressProfile:
+    """Allow fetches from and pushes to any ref of the ``origin`` repository."""
+    return _profile(root, push=True)

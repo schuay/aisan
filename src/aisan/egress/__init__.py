@@ -17,6 +17,7 @@ def known_credential_paths() -> tuple[Path, ...]:
     """
     from .anthropic import default_credentials as anthropic_credentials
     from .antigravity_keyring import default_credentials as antigravity_credentials
+    from .github import default_credentials as github_credentials
     from .openai_compat import default_credentials as openai_compat_credentials
     from .openai_responses import default_credentials as openai_responses_credentials
     from .reapi import LUCI_STORE
@@ -26,6 +27,7 @@ def known_credential_paths() -> tuple[Path, ...]:
     return (
         anthropic_credentials(),
         antigravity_credentials(),
+        github_credentials(),
         openai_compat_credentials(),
         openai_responses_credentials(),
         *vertex_credentials(),
