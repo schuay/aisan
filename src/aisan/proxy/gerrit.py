@@ -27,24 +27,13 @@ import logging
 import re
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
-from urllib.parse import urlsplit
 
-from aiohttp import ClientSession, ClientTimeout, web
-from yarl import URL
+from aiohttp import web
 
 from ..upstream import DIRECT, Transport
-from .http import (
-    MAX_BODY_BYTES,
-    LogGate,
-    RateLimit,
-    forward,
-    load_json_unambiguous,
-    quoted_names,
-    read_capped_body,
-    serve,
-)
-from .policy import decision as policy_decision
-from .policy import refusal as policy_refusal
+from .forward import make_forward_app, validate_host
+from .git import FORBIDDEN_RAW_PATH_RE, classify_git, git_request_headers
+from .http import RateLimit, load_json_unambiguous, quoted_names, serve
 
 __all__ = [
     "DEFAULT_GIT_HOSTS",
@@ -58,14 +47,10 @@ __all__ = [
 
 log = logging.getLogger(__name__)
 
-_SESSION: web.AppKey[ClientSession] = web.AppKey("session")
-
 DEFAULT_REST_HOSTS: tuple[str, ...] = ("chromium-review.googlesource.com",)
 DEFAULT_GIT_HOSTS: tuple[str, ...] = ("chromium.googlesource.com",)
 DEFAULT_LABELS: Mapping[str, tuple[int, ...]] = {"Commit-Queue": (0, 1)}
 DEFAULT_RPM = 300
-
-_TIMEOUT = ClientTimeout(total=None, sock_read=300, sock_connect=30)
 
 # Strict raw-path grammar. Matching runs on the un-decoded raw path so encoded
 # traversal or extra slashes cannot smuggle past the allowlist.
@@ -79,8 +64,6 @@ _CHANGE_ID = rf"(?:(?:{_PROJ_SEG}(?:%2[Ff]{_PROJ_SEG})*)~)?[1-9][0-9]*"
 _REVISION = r"(?:current|[1-9][0-9]*|[0-9a-f]{40})"
 # Draft comment ID: Gerrit UUID (hex + underscore/dash), never "." or "..".
 _DRAFT_ID = r"(?![.]{1,2}$)[A-Za-z0-9_.-]{1,128}"
-# Git repository path: one or more project segments separated by "/".
-_GIT_PROJECT = rf"{_PROJ_SEG}(?:/{_PROJ_SEG})*"
 
 _REST_GET_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"^/a/accounts/self$"),
@@ -102,20 +85,7 @@ _REST_POST_REVIEW_RE = re.compile(
     rf"^/a/changes/(?P<cid>{_CHANGE_ID})/revisions/{_REVISION}/review$"
 )
 
-_GIT_INFO_REFS_RE = re.compile(rf"^/{_GIT_PROJECT}/info/refs$")
-_GIT_UPLOAD_PACK_RE = re.compile(rf"^/{_GIT_PROJECT}/git-upload-pack$")
-
-# Suspicious sequences rejected before pattern matching.
-_FORBIDDEN_RAW_PATH_RE = re.compile(r"(?:%25|%2[Ee]|%5[Cc]|%00|\\|//|[\x00-\x20\x7f])")
 _REVIEW_ALLOWED_KEYS = frozenset({"labels", "drafts"})
-# Never Content-Encoding: aiohttp transparently inflates a gzipped request
-# body, so forwarding the header would mislabel the plaintext upstream (git
-# gzips upload-pack negotiation above ~1 KiB of "have" lines).
-_GIT_ALLOWED_REQUEST_HEADERS: tuple[str, ...] = (
-    "Content-Type",
-    "Accept",
-    "Git-Protocol",
-)
 _JSON_CONTENT_TYPE = "application/json; charset=utf-8"
 
 
@@ -133,8 +103,8 @@ class GerritPolicy:
     labels: Mapping[str, tuple[int, ...]] = None  # type: ignore[assignment]
 
     def __post_init__(self) -> None:
-        rest = tuple(_validate_host(h) for h in self.rest_hosts)
-        git = tuple(_validate_host(h) for h in self.git_hosts)
+        rest = tuple(validate_host(h) for h in self.rest_hosts)
+        git = tuple(validate_host(h) for h in self.git_hosts)
         if not rest and not git:
             raise ValueError("GerritPolicy requires at least one allowed host")
         raw_labels = DEFAULT_LABELS if self.labels is None else self.labels
@@ -160,7 +130,7 @@ class GerritPolicy:
         Classes: ``"rest-read"``, ``"rest-draft-put"``, ``"rest-draft-delete"``,
         ``"rest-review"``, ``"git-upload"``.
         """
-        if not raw_path.startswith("/") or _FORBIDDEN_RAW_PATH_RE.search(raw_path):
+        if not raw_path.startswith("/") or FORBIDDEN_RAW_PATH_RE.search(raw_path):
             return None
 
         # A self-hosted Gerrit may serve REST and git on one host, so a REST
@@ -170,21 +140,8 @@ class GerritPolicy:
         ):
             return kind
 
-        if host in self.git_hosts:
-            if (
-                method == "GET"
-                and _GIT_INFO_REFS_RE.fullmatch(raw_path)
-                and query == "service=git-upload-pack"
-            ):
-                return "git-upload"
-            if (
-                method == "POST"
-                and _GIT_UPLOAD_PACK_RE.fullmatch(raw_path)
-                and not query
-            ):
-                return "git-upload"
-            return None
-
+        if host in self.git_hosts and classify_git(method, raw_path, query):
+            return "git-upload"
         return None
 
     @staticmethod
@@ -275,52 +232,6 @@ class GerritPolicy:
         return f"hosts=[{hosts}] labels=[{votes}] publish=none push=false"
 
 
-def _validate_host(host: str) -> str:
-    h = host.strip().lower()
-    if not h or "*" in h or "/" in h or ":" in h or any(c.isspace() for c in h):
-        raise ValueError(f"invalid Gerrit allowlist host: {host!r}")
-    return h
-
-
-def _parse_proxy_target(request: web.Request) -> tuple[str, str, str] | str:
-    """Validate an absolute-form plain-HTTP forward-proxy request target.
-
-    Returns ``(host, raw_path, query)`` on success, or an error string (for 400).
-    """
-    if request.method == "CONNECT":
-        return "sandbox Gerrit proxy refuses CONNECT tunnels"
-    raw = request.raw_path
-    if not raw.startswith("http://"):
-        return "sandbox Gerrit proxy requires absolute-form http:// URLs"
-
-    if "#" in raw:
-        return "forward-proxy target URL must not include a fragment"
-    try:
-        u = urlsplit(raw)
-        port = u.port
-    except ValueError:
-        return "invalid forward-proxy target URL"
-    if u.scheme != "http" or not u.hostname:
-        return "invalid forward-proxy target URL"
-    if u.username is not None or u.password is not None:
-        return "forward-proxy target URL must not include userinfo"
-    if port not in (None, 80):
-        return f"forward-proxy target URL must use default HTTP port, got {port}"
-
-    host = u.hostname.lower()
-    host_headers = request.headers.getall("Host", [])
-    if len(host_headers) > 1:
-        return "multiple Host headers are refused"
-    if host_headers:
-        hdr_host = host_headers[0].strip().lower().removesuffix(":80")
-        if hdr_host != host:
-            return (
-                f"Host header {host_headers[0]!r} does not match target host {host!r}"
-            )
-
-    return host, u.path or "/", u.query
-
-
 def _extract_change_id(raw_path: str) -> str:
     for pat in (_REST_PUT_DRAFT_RE, _REST_DELETE_DRAFT_RE, _REST_POST_REVIEW_RE):
         if m := pat.fullmatch(raw_path):
@@ -339,7 +250,7 @@ def _review_labels_for_audit(body: bytes) -> str:
 
 
 def _build_upstream_headers(
-    request: web.Request, *, kind: str, bearer: str
+    request: web.Request, kind: str, bearer: str
 ) -> dict[str, str]:
     """Build sanitized upstream headers, dropping all client credentials.
 
@@ -348,11 +259,9 @@ def _build_upstream_headers(
     rather than copied: a client charset could make Gerrit decode the body
     differently from the policy check.
     """
-    headers: dict[str, str] = {"Authorization": f"Bearer {bearer}"}
+    headers = {"Authorization": f"Bearer {bearer}"}
     if kind == "git-upload":
-        for name in _GIT_ALLOWED_REQUEST_HEADERS:
-            if (value := request.headers.get(name)) is not None:
-                headers[name] = value
+        headers.update(git_request_headers(request))
     else:
         if request.method in ("PUT", "POST"):
             headers["Content-Type"] = _JSON_CONTENT_TYPE
@@ -374,12 +283,11 @@ def _canonical_body(kind: str, body: bytes) -> bytes:
     ).encode("utf-8")
 
 
-def _refuse(status: int, message: str) -> web.Response:
-    return web.Response(
-        status=status,
-        text=message + "\n",
-        content_type="text/plain",
-    )
+def _audit_detail(kind: str, raw_path: str, body: bytes) -> str:
+    detail = f"change={_extract_change_id(raw_path)}"
+    if kind == "rest-review":
+        detail += f" labels=[{_review_labels_for_audit(body)}]"
+    return detail
 
 
 def make_app(
@@ -396,127 +304,15 @@ def make_app(
     (e.g. ``http://127.0.0.1:PORT``) for tests; production defaults to
     ``https://<host>``.
     """
-    active_policy = policy or GerritPolicy()
-    limiter = rate or RateLimit(per_minute=DEFAULT_RPM)
-    gate = LogGate()
-
-    async def handle(request: web.Request) -> web.StreamResponse:
-        parsed = _parse_proxy_target(request)
-        if isinstance(parsed, str):
-            gate.warning(
-                log,
-                "gerrit proxy: refused malformed request (%s %r): %s",
-                request.method,
-                request.raw_path,
-                parsed,
-            )
-            return _refuse(400, parsed)
-
-        host, raw_path, query = parsed
-        subject = f"{request.method} {host}{raw_path}"
-        kind = policy_decision(
-            lambda: active_policy.classify(request.method, host, raw_path, query),
-            subject=subject,
-        )
-        if kind is None:
-            gate.warning(log, "gerrit proxy: denied %s", subject)
-            return _refuse(
-                403,
-                f"Gerrit proxy policy refused {request.method} http://{host}{raw_path}",
-            )
-
-        if not limiter.allow():
-            gate.warning(log, "gerrit proxy: rate limit exceeded for %s", subject)
-            return _refuse(
-                429,
-                "Gerrit proxy rate limit exceeded; retry shortly",
-            )
-
-        try:
-            body = await read_capped_body(request)
-        except ValueError as e:
-            gate.warning(log, "gerrit proxy: unreadable body on %s: %s", subject, e)
-            return _refuse(400, "request body could not be decoded")
-        if body is None:
-            gate.warning(log, "gerrit proxy: request body too large on %s", subject)
-            return _refuse(413, f"request body exceeds {MAX_BODY_BYTES} bytes")
-
-        body_error = policy_refusal(
-            lambda: active_policy.check_body(kind, body), subject=subject
-        )
-        if body_error is not None:
-            gate.warning(
-                log, "gerrit proxy: body refused on %s: %s", subject, body_error
-            )
-            return _refuse(403, body_error)
-
-        try:
-            bearer = await token()
-        except Exception as e:
-            # The details (host paths, account names) stay in the host log.
-            gate.warning(log, "gerrit proxy: failed to mint credential: %s", e)
-            return _refuse(503, "Gerrit proxy cannot mint host credential")
-
-        if request.method != "GET":
-            cid = _extract_change_id(raw_path)
-            if kind == "rest-review":
-                votes = _review_labels_for_audit(body)
-                log.info(
-                    "gerrit audit: %s host=%s path=%s change=%s labels=[%s]",
-                    request.method,
-                    host,
-                    raw_path,
-                    cid,
-                    votes,
-                )
-            else:
-                log.info(
-                    "gerrit audit: %s host=%s path=%s change=%s",
-                    request.method,
-                    host,
-                    raw_path,
-                    cid,
-                )
-
-        base = upstream_override(host) if upstream_override else f"https://{host}"
-        target_str = f"{base}{raw_path}" + (f"?{query}" if query else "")
-        # encoded=True preserves %2F in Gerrit project~number change IDs verbatim.
-        upstream_url = URL(target_str, encoded=True)
-        headers = _build_upstream_headers(request, kind=kind, bearer=bearer)
-
-        return await forward(
-            request,
-            request.app[_SESSION],
-            url=upstream_url,  # type: ignore[arg-type]
-            body=_canonical_body(kind, body),
-            headers=headers,
-            refuse=_refuse,
-            logger=log,
-            gate=gate,
-            label="gerrit",
-            origin=host,
-        )
-
-    # Dispatch through a middleware rather than a `/{tail:.*}` route so
-    # authority-form requests like `CONNECT host:443` (which have no leading
-    # `/`) still reach `handle` and get an explicit logged 400 instead of
-    # aiohttp's bare 404.
-    @web.middleware
-    async def _dispatch(request: web.Request, handler) -> web.StreamResponse:
-        del handler
-        return await handle(request)
-
-    app = web.Application(
-        client_max_size=MAX_BODY_BYTES + 1,
-        middlewares=[_dispatch],
+    return make_forward_app(
+        title="Gerrit",
+        policy=policy or GerritPolicy(),
+        credential=token,
+        build_headers=_build_upstream_headers,
+        rate=rate or RateLimit(per_minute=DEFAULT_RPM),
+        logger=log,
+        transport=transport,
+        upstream_override=upstream_override,
+        canonical_body=_canonical_body,
+        audit_detail=_audit_detail,
     )
-
-    async def _startup(a: web.Application) -> None:
-        a[_SESSION] = transport.session(timeout=_TIMEOUT)
-
-    async def _cleanup(a: web.Application) -> None:
-        await a[_SESSION].close()
-
-    app.on_startup.append(_startup)
-    app.on_cleanup.append(_cleanup)
-    return app
