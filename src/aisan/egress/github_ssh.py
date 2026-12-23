@@ -1,7 +1,11 @@
 # Copyright 2026 The aisan developers
 # SPDX-License-Identifier: MIT
 
-"""Git's native loopback transport, terminated on the host by a fixed SSH command.
+"""Git's native transport, terminated on the host by a fixed SSH command.
+
+Linux boxes reach the host Unix socket through the isolated loopback relay;
+macOS Seatbelt boxes dial the per-box Unix socket directly via a host-generated
+``GIT_PROXY_COMMAND`` wrapper.
 
 Read exactly one git-daemon request without buffering any negotiation bytes.
 SSH then inherits the connected socket for stdin/stdout, not a shell, host agent,
@@ -14,6 +18,7 @@ import asyncio
 import logging
 import os
 import re
+import shlex
 import socket
 import stat
 from collections.abc import AsyncIterator
@@ -24,10 +29,14 @@ from ..hostproc import neutral_child
 from ..proxy.git import RECEIVE_PACK, UPLOAD_PACK
 from ..proxy.github import GitHubPolicy
 from ..proxy.http import RateLimit
+from ..seatbelt import seatbelt_lexpath, seatbelt_path
+from ..statedir import write_sealed
 from .base import Backend, PreflightError
 from .github import PORT, URL_PREFIXES
 
 log = logging.getLogger(__name__)
+
+PROXY_WRAPPER_FILE = "github-ssh-proxy"
 
 # A git:// client sends a pkt-line before the pack protocol. Never pass its
 # host or extra parameters to SSH. Git clients accept a v0 server response.
@@ -62,6 +71,10 @@ class GitHubSSHBackend(Backend):
     # Mutually exclusive with the token backend: both rewrite the same URLs.
     name = "github-ssh"
     port = PORT
+    # git:// has no client auth, so never expose on shared host loopback TCP.
+    # macOS Seatbelt isolates access via this box's private Unix domain socket.
+    supports_shared_net = False
+    supports_direct_unix_socket = True
 
     def __init__(self, repo: str, *, push: bool = False) -> None:
         self.policy = GitHubPolicy((repo,), push=push)
@@ -71,6 +84,23 @@ class GitHubSSHBackend(Backend):
             raise ValueError("invalid GitHub deploy-key repository")
         self.key = Path.home() / ".ssh" / "aisan" / f"{self.repo}.key"
         self.credentials = (self.key, self.key.resolve())
+
+    def proxy_wrapper_path(self, runtime_dir: Path) -> Path:
+        return runtime_dir / PROXY_WRAPPER_FILE
+
+    def direct_unix_client_env(self, runtime_dir: Path) -> dict[str, str]:
+        """Point macOS Seatbelt Git at this box's Unix-socket proxy wrapper."""
+        return {
+            "GIT_PROXY_COMMAND": seatbelt_path(self.proxy_wrapper_path(runtime_dir)),
+        }
+
+    def prepare(self, runtime_dir: Path) -> None:
+        sock = shlex.quote(seatbelt_lexpath(self.socket_path(runtime_dir)))
+        wrapper = f"#!/bin/sh\nexec /usr/bin/nc -U {sock}\n"
+        write_sealed(self.proxy_wrapper_path(runtime_dir), wrapper, mode=0o700)
+
+    def cleanup_prepared(self, runtime_dir: Path) -> None:
+        self.proxy_wrapper_path(runtime_dir).unlink(missing_ok=True)
 
     def git_config(self) -> tuple[tuple[str, str], ...]:
         return tuple(
@@ -192,6 +222,7 @@ class GitHubSSHBackend(Backend):
                 active.add(task)
                 task.add_done_callback(done)
 
+        path.unlink(missing_ok=True)
         with socket.socket(socket.AF_UNIX) as listener:
             listener.bind(str(path))
             try:

@@ -6,23 +6,27 @@ from __future__ import annotations
 import asyncio
 import base64
 import dataclasses
+import json
 import os
 import shutil
 import subprocess
+import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 import pytest
 from aiohttp import web
+from conftest import needs_seatbelt
 
 from aisan import Box
 from aisan.egress import known_credential_paths
+from aisan.egress.anthropic import AnthropicBackend
 from aisan.egress.base import PreflightError
 from aisan.egress.github import GitHubBackend, default_credentials, repo_from_url
 from aisan.egress.github_ssh import GitHubSSHBackend
 from aisan.explain import explain
 from aisan.gitbinds import append_git_config, origin_url
-from aisan.presets import EGRESS_PROFILES, depot_tools_job
+from aisan.presets import EGRESS_PROFILES, claude_code, depot_tools_job
 from aisan.proxy import relay
 from aisan.proxy.git import classify_git
 from aisan.proxy.github import GitHubPolicy
@@ -417,15 +421,27 @@ def deploy(monkeypatch, tmp_path):
     return key
 
 
-async def test_deploy_key_profiles(repos, deploy, monkeypatch):
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
+async def test_deploy_key_profiles(repos, deploy, monkeypatch, platform):
     _, _, work = repos
-    monkeypatch.setattr("aisan.session.host_platform", lambda: "linux")
+    monkeypatch.setattr("aisan.session.host_platform", lambda: platform)
     for profile, push in [("github-ssh", False), ("github-ssh-push", True)]:
         (backend,) = EGRESS_PROFILES[profile](work).backends
         assert backend.policy.push is push
+        assert backend.supports_shared_net is False
+        assert backend.supports_direct_unix_socket is True
         assert deploy in backend.credentials
         assert str(deploy) not in str(backend.git_config())
         await backend.preflight()
+        flags = resolve_launcher_flags(
+            work,
+            base_egress=(),
+            unshare_net=True,
+            egress_profiles=[profile],
+            grants=None,
+            binds=None,
+        )
+        assert [name for name, _ in flags.profiles] == [profile]
         with pytest.raises(LaunchRefused, match="cannot be used with --net"):
             resolve_launcher_flags(
                 work,
@@ -527,7 +543,9 @@ async def test_ssh_real_git(deploy, repos, tmp_path, monkeypatch, push):
 
 async def test_ssh_shutdown_reaps_child(monkeypatch, deploy, tmp_path):
     backend = GitHubSSHBackend("me/proj")
-    monkeypatch.setattr(backend, "_command", lambda _: ["/usr/bin/cat"])
+    cat = shutil.which("cat")
+    assert cat is not None
+    monkeypatch.setattr(backend, "_command", lambda _: [cat])
     async with asyncio.timeout(5):
         async with backend.serve(tmp_path):
             reader, writer = await asyncio.open_unix_connection(
@@ -554,3 +572,151 @@ async def test_ssh_invalid_packet_length(deploy, tmp_path, header):
         assert b"ERR GitHub SSH policy refused" in await reader.read()
         writer.close()
         await writer.wait_closed()
+
+
+@needs_seatbelt
+@pytest.mark.parametrize("push", [True, False])
+async def test_ssh_inside_darwin_seatbelt_box(deploy, repos, monkeypatch, push):
+    _, bare, work = repos
+    backend = GitHubSSHBackend("me/proj", push=push)
+    calls: list[str] = []
+
+    def local_pack(service: str) -> list[str]:
+        calls.append(service)
+        exe = shutil.which(service)
+        assert exe is not None
+        return [exe, str(bare)]
+
+    monkeypatch.setattr(backend, "_command", local_pack)
+    spec = depot_tools_job(
+        work, egress=(backend,), unshare_net=True, depot_tools=None, platform="darwin"
+    )
+    box = Box(spec, box_id=f"darwin-gh-ssh-{push}", platform="darwin")
+
+    other_sock = Path(f"/private/tmp/aisan-gh-unauth-{os.getpid()}-{push}.sock")
+    other_sock.unlink(missing_ok=True)
+    unauth_srv = await asyncio.start_unix_server(
+        lambda _r, w: w.close(), str(other_sock)
+    )
+    try:
+        async with box:
+            assert box.launch_prefix() == []
+            report = explain(box, argv=False)
+            assert "direct Unix domain sockets" in report
+            assert "github-ssh.sock" in report
+            assert "GIT_PROXY_COMMAND=" in report
+            assert str(deploy) not in report
+
+            script = (
+                "import os, socket, subprocess, sys\n"
+                "def git(*args, cwd=None):\n"
+                "    return subprocess.run(['git', *args], cwd=cwd, capture_output=True, text=True, timeout=30)\n"
+                "r = git('ls-remote', 'origin', 'HEAD')\n"
+                "assert r.returncode == 0, r.stderr\n"
+                "r_push = git('push', 'origin', 'main:refs/heads/boxed')\n"
+                f"if {push!r}:\n"
+                "    assert r_push.returncode == 0, r_push.stderr\n"
+                "else:\n"
+                "    assert r_push.returncode != 0 and 'policy refused' in r_push.stderr, r_push.stderr\n"
+                "r_fetch = git('fetch', 'origin')\n"
+                "assert r_fetch.returncode == 0, r_fetch.stderr\n"
+                "r_clone = git('clone', '-q', 'https://github.com/me/proj', os.path.join(os.environ['TMPDIR'], 'clone'))\n"
+                "assert r_clone.returncode == 0, r_clone.stderr\n"
+                "r_other = git('ls-remote', 'git@github.com:me/other.git')\n"
+                "assert r_other.returncode != 0 and 'policy refused' in r_other.stderr, r_other.stderr\n"
+                "r_evil = git('ls-remote', 'git://evil.example/me/proj.git')\n"
+                "assert r_evil.returncode != 0 and 'policy refused' in r_evil.stderr, r_evil.stderr\n"
+                "try:\n"
+                f"    open({str(deploy)!r}).read()\n"
+                "    raise SystemExit('KEY_EXPOSED')\n"
+                "except PermissionError:\n"
+                "    pass\n"
+                "u = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)\n"
+                "try:\n"
+                f"    u.connect({str(other_sock)!r})\n"
+                "    raise SystemExit('UNAUTH_SOCK_REACHABLE')\n"
+                "except OSError:\n"
+                "    pass\n"
+                "finally:\n"
+                "    u.close()\n"
+                "print('DARWIN_GH_SSH_OK')\n"
+            )
+            r = await asyncio.to_thread(
+                subprocess.run,
+                box.command([sys.executable, "-c", script]),
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=False,
+            )
+            assert r.returncode == 0, f"OUT={r.stdout!r} ERR={r.stderr!r}"
+            assert "DARWIN_GH_SSH_OK" in r.stdout
+    finally:
+        unauth_srv.close()
+        await unauth_srv.wait_closed()
+        other_sock.unlink(missing_ok=True)
+
+    head = _git(work, "rev-parse", "HEAD")
+    if push:
+        assert _git(bare, "rev-parse", "boxed") == head
+    else:
+        assert "boxed" not in _git(bare, "branch")
+    assert calls == [
+        "git-upload-pack",
+        *(["git-receive-pack"] if push else []),
+        "git-upload-pack",
+        "git-upload-pack",
+    ]
+    assert not backend.proxy_wrapper_path(box.runtime_dir).exists()
+    assert not backend.socket_path(box.runtime_dir).exists()
+    assert not box.runtime_dir.exists()
+
+
+@needs_seatbelt
+async def test_ssh_darwin_box_mixed_with_shared_tcp_backend(
+    deploy, repos, tmp_path, monkeypatch
+):
+    _, bare, work = repos
+    state = tmp_path / "state"
+    state.mkdir()
+    cred = tmp_path / "creds.json"
+    cred.write_text(
+        json.dumps(
+            {
+                "claudeAiOauth": {
+                    "accessToken": "test-oauth-secret",
+                    "expiresAt": 4_102_444_800_000,
+                    "subscriptionType": "max",
+                }
+            }
+        )
+    )
+    cred.chmod(0o600)
+
+    anthropic = AnthropicBackend(credentials=cred)
+    ssh_backend = GitHubSSHBackend("me/proj", push=True)
+    monkeypatch.setattr(
+        ssh_backend,
+        "_command",
+        lambda svc: [shutil.which(svc) or svc, str(bare)],
+    )
+    spec = claude_code(
+        work, state=state, egress=(anthropic, ssh_backend), unshare_net=True
+    )
+    box = Box(spec, box_id="darwin-gh-ssh-mixed", platform="darwin")
+    async with box:
+        assert box.launch_prefix()
+        report = explain(box, argv=False)
+        assert "authenticated host-loopback TCP + Unix sockets" in report
+        assert "github-ssh.sock" in report
+        r = await asyncio.to_thread(
+            subprocess.run,
+            box.command(["/bin/sh", "-ec", "git push origin main:refs/heads/mixed-ok"]),
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        assert r.returncode == 0, f"OUT={r.stdout!r} ERR={r.stderr!r}"
+    assert _git(bare, "rev-parse", "mixed-ok") == _git(work, "rev-parse", "HEAD")
+    assert not box.runtime_dir.exists()
