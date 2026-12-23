@@ -81,14 +81,36 @@ See [examples/depot_tools.toml](examples/depot_tools.toml),
   - `gerrit` (Linux) — restricted Gerrit/git-fetch proxy using host LUCI auth
   - `github` (Linux): `git fetch` from the repo's GitHub `origin`
   - `github-push` (Linux): also `git push` to any branch or tag of `origin`
+  - `github-ssh` / `github-ssh-push` (Linux): same operations with a host deploy key instead of a token
   - `v8-rbe-with-net-unsafe` — mounts `~/.config/chrome_infra` directly for `--net` sessions
 
-The `github` profiles work with existing SSH or HTTPS remotes. They read a token
+The `github` and `github-push` profiles work with existing SSH or HTTPS remotes. They read a token
 from `~/.config/aisan/github-token` (mode 0600) on the host. Use a fine-grained
 token limited to the repositories you need, with only Contents access. Fetching a
 public repo needs no token. With `github-push`, an agent can publish anything it
 can read in the box and can force-push or delete refs, subject to the repo's
 branch protection.
+
+### GitHub deploy keys (Linux)
+
+For `owner/repo`, install a dedicated, non-interactive deploy key at
+`~/.ssh/aisan/owner/repo.key` (lowercase, without `.git`, mode 0600). A symlink
+within `~/.ssh` works. Verify GitHub's host key in `~/.ssh/known_hosts` first.
+
+```sh
+mkdir -p -m 700 ~/.ssh/aisan/owner
+ln -s ~/.ssh/repo_deploy ~/.ssh/aisan/owner/repo.key
+aisan claude --egress github-ssh /path/to/repo
+# Inside the box:
+git ls-remote origin HEAD
+```
+
+Choose **one** GitHub profile. Git rewrites SSH and HTTPS URLs to the isolated
+loopback relay. Only the launch-time origin's Git pack services are available;
+no SSH agent, host SSH configuration, token, shell, LFS, or forwarding. The host
+runs SSH with strict host-key checking. Use a read-only key where possible.
+`github-ssh-push` also permits publishing anything the box can read and deleting
+or force-updating refs, subject to the deploy key's permissions and repo rules.
 
 ### Inspecting upstream traffic
 

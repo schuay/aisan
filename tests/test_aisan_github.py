@@ -19,6 +19,7 @@ from aisan import Box
 from aisan.egress import known_credential_paths
 from aisan.egress.base import PreflightError
 from aisan.egress.github import GitHubBackend, default_credentials, repo_from_url
+from aisan.egress.github_ssh import GitHubSSHBackend
 from aisan.explain import explain
 from aisan.gitbinds import append_git_config, origin_url
 from aisan.presets import EGRESS_PROFILES, depot_tools_job
@@ -230,7 +231,7 @@ async def test_only_push_requires_a_token(tmp_path):
         await GitHubBackend(("me/proj",), push=True, token_file=missing).preflight()
 
 
-def _spec(root: Path, backend: GitHubBackend):
+def _spec(root: Path, backend: GitHubBackend | GitHubSSHBackend):
     spec = depot_tools_job(
         root, egress=(backend,), unshare_net=True, depot_tools=None, platform="linux"
     )
@@ -257,14 +258,17 @@ def test_box_keeps_preset_git_config(repos, token_file):
 
 
 @asynccontextmanager
-async def _client(backend: GitHubBackend, rt: Path):
+async def _client(backend: GitHubBackend | GitHubSSHBackend, rt: Path):
     """Yield a function running git in a directory through the relay."""
     rt.mkdir()
     async with backend.serve(rt):
         server = await relay.serve(backend.socket_path(rt), 0)
         port = server.sockets[0].getsockname()[1]
         env = _env(
-            (k, v.replace(str(backend.port), str(port)))
+            (
+                k.replace(str(backend.port), str(port)),
+                v.replace(str(backend.port), str(port)),
+            )
             for k, v in backend.git_config()
         )
 
@@ -401,3 +405,152 @@ async def test_git_pushes_and_pulls_inside_a_box(repos, token_file):
             )
     assert r.returncode == 0, f"OUT={r.stdout!r} ERR={r.stderr!r}"
     assert r.stdout.strip() == _git(bare, "rev-parse", "boxed")
+
+
+@pytest.fixture
+def deploy(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    key = tmp_path / ".ssh/aisan/me/proj.key"
+    key.parent.mkdir(parents=True)
+    key.write_text("fixture")
+    key.chmod(0o600)
+    return key
+
+
+async def test_deploy_key_profiles(repos, deploy, monkeypatch):
+    _, _, work = repos
+    monkeypatch.setattr("aisan.session.host_platform", lambda: "linux")
+    for profile, push in [("github-ssh", False), ("github-ssh-push", True)]:
+        (backend,) = EGRESS_PROFILES[profile](work).backends
+        assert backend.policy.push is push
+        assert deploy in backend.credentials
+        assert str(deploy) not in str(backend.git_config())
+        await backend.preflight()
+        with pytest.raises(LaunchRefused, match="cannot be used with --net"):
+            resolve_launcher_flags(
+                work,
+                base_egress=(),
+                unshare_net=False,
+                egress_profiles=[profile],
+                grants=None,
+                binds=None,
+            )
+    _git(work, "remote", "set-url", "origin", "git@github.com:../proj.git")
+    assert not EGRESS_PROFILES["github-ssh"](work)
+
+
+async def test_deploy_key_preflight(deploy, tmp_path):
+    backend = GitHubSSHBackend("Me/Proj.git")
+    assert backend.key == deploy
+    deploy.chmod(0o644)
+    with pytest.raises(PreflightError):
+        await backend.preflight()
+    deploy.unlink()
+    with pytest.raises(PreflightError):
+        await backend.preflight()
+    target = tmp_path / "outside"
+    target.write_text("fixture")
+    target.chmod(0o600)
+    deploy.symlink_to(target)
+    with pytest.raises(PreflightError):
+        await backend.preflight()
+    deploy.unlink()
+    target = target.rename(tmp_path / ".ssh/deploy")
+    deploy.symlink_to(target)
+    await GitHubSSHBackend("me/proj").preflight()
+
+
+@pytest.mark.parametrize(
+    "request_line",
+    [
+        b"git-upload-pack /me/other.git\0",
+        b"git-upload-pack /me/proj.git/../other\0",
+        b"git-upload-pack /me/proj.git\0host=other\0",
+        b"git-receive-pack /me/proj.git\0",
+        b"git-upload-archive /me/proj.git\0",
+        b"git-upload-pack /me/proj.git\0\0extra\0",
+        b"git-upload-pack /me/proj.git",
+        b"git-upload-pack /me/proj.git;id\0",
+    ],
+)
+def test_ssh_rejects_invalid_service(request_line, deploy):
+    assert GitHubSSHBackend("me/proj")._service(request_line) is None
+
+
+def test_ssh_command_is_fixed(deploy):
+    backend = GitHubSSHBackend("ME/Proj.git")
+    argv = backend._command("git-upload-pack")
+    assert argv[:3] == ["/usr/bin/ssh", "-F", "/dev/null"]
+    assert argv[-2:] == ["git@github.com", "git-upload-pack 'me/proj.git'"]
+    assert "-oIdentityAgent=none" in argv
+    assert "-oStrictHostKeyChecking=yes" in argv
+    assert "-oIdentitiesOnly=yes" in argv
+    assert f'-oIdentityFile="{deploy}"' in argv
+
+
+@pytest.mark.parametrize("push", [True, False])
+async def test_ssh_real_git(deploy, repos, tmp_path, monkeypatch, push):
+    _, bare, work = repos
+    backend = GitHubSSHBackend("me/proj", push=push)
+    calls = []
+
+    def local_pack(service):
+        calls.append(service)
+        return [shutil.which(service), str(bare)]
+
+    monkeypatch.setattr(backend, "_command", local_pack)
+    async with _client(backend, tmp_path / "rt") as git:
+        r = await git(work, "ls-remote", "origin", "HEAD")
+        assert r.returncode == 0, r.stderr
+        before = _git(bare, "rev-parse", "main")
+        assert before in r.stdout
+        head = _commit(work, "big", os.urandom(2 << 20))
+        r = await git(work, "push", "origin", "main")
+        if push:
+            assert r.returncode == 0, r.stderr
+        else:
+            assert r.returncode != 0 and "policy refused" in r.stderr
+        expected = head if push else before
+        assert _git(bare, "rev-parse", "main") == expected
+        r = await git(tmp_path, "clone", "-q", "https://github.com/me/proj", "clone")
+        assert r.returncode == 0, r.stderr
+        assert _git(tmp_path / "clone", "rev-parse", "HEAD") == expected
+        r = await git(work, "ls-remote", "git@github.com:someone/other.git")
+        assert r.returncode != 0 and "policy refused" in r.stderr
+    assert calls == [
+        "git-upload-pack",
+        *(["git-receive-pack"] if push else []),
+        "git-upload-pack",
+    ]
+    assert not backend.socket_path(tmp_path / "rt").exists()
+
+
+async def test_ssh_shutdown_reaps_child(monkeypatch, deploy, tmp_path):
+    backend = GitHubSSHBackend("me/proj")
+    monkeypatch.setattr(backend, "_command", lambda _: ["/usr/bin/cat"])
+    async with asyncio.timeout(5):
+        async with backend.serve(tmp_path):
+            reader, writer = await asyncio.open_unix_connection(
+                backend.socket_path(tmp_path)
+            )
+            packet = b"git-upload-pack /me/proj.git\0"
+            writer.write(f"{len(packet) + 4:04x}".encode() + packet + b"next")
+            await writer.drain()
+            assert await reader.readexactly(4) == b"next"
+        assert await reader.read() == b""
+        writer.close()
+        await writer.wait_closed()
+
+
+@pytest.mark.parametrize("header", [b"zzzz", b"0000", b"ffff"])
+async def test_ssh_invalid_packet_length(deploy, tmp_path, header):
+    backend = GitHubSSHBackend("me/proj")
+    async with backend.serve(tmp_path):
+        reader, writer = await asyncio.open_unix_connection(
+            backend.socket_path(tmp_path)
+        )
+        writer.write(header)
+        await writer.drain()
+        assert b"ERR GitHub SSH policy refused" in await reader.read()
+        writer.close()
+        await writer.wait_closed()

@@ -27,7 +27,7 @@ from .depot_tools_job import (
     v8_rbe,
     v8_rbe_shared_net,
 )
-from .github import github, github_push
+from .github import github, github_push, github_ssh, github_ssh_push
 from .opencode import opencode, opencode_default
 from .samply import samply_grant
 from .security_server import security_server_grant
@@ -45,6 +45,8 @@ EGRESS_PROFILES: dict[str, Callable[[Path], EgressProfile]] = {
     "gerrit": gerrit,
     "github": github,
     "github-push": github_push,
+    "github-ssh": github_ssh,
+    "github-ssh-push": github_ssh_push,
     "v8-rbe": v8_rbe,
     # This profile exposes the LUCI credential to a shared-network box.
     "v8-rbe-with-net-unsafe": v8_rbe_shared_net,
@@ -75,6 +77,8 @@ __all__ = [
     "gerrit",
     "github",
     "github_push",
+    "github_ssh",
+    "github_ssh_push",
     "opencode",
     "opencode_default",
     "samply_grant",

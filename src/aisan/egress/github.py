@@ -29,7 +29,7 @@ log = logging.getLogger(__name__)
 
 PORT = 8718
 
-_URL_PREFIXES = (
+URL_PREFIXES = (
     f"https://{HOST}/",
     f"ssh://git@{HOST}/",
     f"git@{HOST}:",
@@ -81,7 +81,7 @@ class GitHubBackend(Backend):
     def git_config(self) -> tuple[tuple[str, str], ...]:
         base = f"http://{HOST}/"
         return (
-            *((f"url.{base}.insteadOf", prefix) for prefix in _URL_PREFIXES),
+            *((f"url.{base}.insteadOf", prefix) for prefix in URL_PREFIXES),
             (f"http.{base}.proxy", f"http://127.0.0.1:{self.port}"),
         )
 
