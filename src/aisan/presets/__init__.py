@@ -27,6 +27,7 @@ from .depot_tools_job import (
     v8_rbe,
     v8_rbe_shared_net,
 )
+from .git_worktrees import git_worktrees_grant
 from .github import github, github_push, github_ssh, github_ssh_push
 from .opencode import opencode, opencode_default
 from .samply import samply_grant
@@ -55,6 +56,8 @@ EGRESS_PROFILES: dict[str, Callable[[Path], EgressProfile]] = {
 # Grants describe host tools and caches and don't depend on the box root.
 GRANTS: dict[str, Callable[[], Grant]] = {
     "depot_tools": depot_tools_grant,
+    # This grant unseals .git/worktrees and unpins .git/config for coordinators.
+    "git-worktrees": git_worktrees_grant,
     # This grant lets Darwin boxes holding it exchange Mach ports.
     "samply": samply_grant,
     # This grant lets a shared-network Darwin box talk to `securityd`.
@@ -75,6 +78,7 @@ __all__ = [
     "depot_tools_job",
     "depot_tools_job_default",
     "gerrit",
+    "git_worktrees_grant",
     "github",
     "github_push",
     "github_ssh",

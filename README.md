@@ -74,6 +74,7 @@ See [examples/depot_tools.toml](examples/depot_tools.toml),
 
 - `--grant NAME`: built-in bundles of mounts, `PATH`, and env vars:
   - `depot_tools` — mounts `depot_tools` and disables network updates/telemetry
+  - `git-worktrees` — unseals `.git/worktrees` and allows writing `.git/config` for coordinator workflows (keeps hooks and alternates pinned read-only)
   - `security-server` (macOS, requires `--net`) — allows `com.apple.SecurityServer` for legacy TLS trust lookups
   - `samply` (macOS) — allows `samply record` IPC channels
 - `--egress NAME`: optional host-side proxies for tools in the repo:

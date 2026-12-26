@@ -75,6 +75,7 @@ class GitHubSSHBackend(Backend):
     # macOS Seatbelt isolates access via this box's private Unix domain socket.
     supports_shared_net = False
     supports_direct_unix_socket = True
+    allows_git_fetch = True
 
     def __init__(self, repo: str, *, push: bool = False) -> None:
         self.policy = GitHubPolicy((repo,), push=push)

@@ -87,6 +87,8 @@ def opencode(
     extra_env: tuple[tuple[str, str], ...] = (),
     models: Path | None = None,
     unshare_net: bool = True,
+    pin_packs: bool | None = None,
+    allow_git_worktrees: bool = False,
     cgroup_slice: str = "",
     tmp_size_mb: int = 2048,
     home_size_mb: int = 1024,
@@ -112,15 +114,26 @@ def opencode(
         if is_darwin
         else ()
     )
+    effective_pin_packs = (
+        (unshare_net and not any(b.allows_git_fetch for b in egress))
+        if pin_packs is None
+        else pin_packs
+    )
+    if allow_git_worktrees:
+        effective_pin_packs = False
     binds: list[BindSpec] = [
         *(Bind(p, RO, optional=True, guard=False) for p in extra_ro),
         # Keep shared Git objects writable, pin steering files read-only, and
         # hide sibling worktrees. Plain checkouts receive the same steering pins.
         #
         # Hiding sibling refs makes their unique objects appear unreachable.
-        # Pin packs read-only in an isolated network to prevent Git GC pruning
-        # those objects from the shared store.
-        *git_binds(worktree, pin_packs=unshare_net),
+        # Pin packs read-only in an isolated network without git fetch egress to
+        # prevent Git GC pruning those objects from the shared store.
+        *git_binds(
+            worktree,
+            pin_packs=effective_pin_packs,
+            allow_worktrees=allow_git_worktrees,
+        ),
         # Mount persistent state after read-only paths so it remains writable.
         *([] if state.is_relative_to(worktree) else [Bind(state, RW)]),
         # Substitute the host's XDG-aware catalog at the box's cache path.
@@ -145,7 +158,11 @@ def opencode(
         ),
         egress=egress,
         unshare_net=unshare_net,
-        ensure=git_host_files(worktree, pin_packs=unshare_net),
+        ensure=git_host_files(
+            worktree,
+            pin_packs=effective_pin_packs,
+            allow_worktrees=allow_git_worktrees,
+        ),
         limits=Limits(
             memory_max=memory_max,
             cpu_quota=cpu_quota,
@@ -156,6 +173,16 @@ def opencode(
     )
 
 
-def opencode_default(worktree: Path) -> BoxSpec:
+def opencode_default(
+    worktree: Path,
+    *,
+    pin_packs: bool | None = None,
+    allow_git_worktrees: bool = False,
+) -> BoxSpec:
     """Build the deployment-independent profile used by ``explain``."""
-    return opencode(worktree, state=worktree / ".aisan-opencode-state")
+    return opencode(
+        worktree,
+        state=worktree / ".aisan-opencode-state",
+        pin_packs=pin_packs,
+        allow_git_worktrees=allow_git_worktrees,
+    )

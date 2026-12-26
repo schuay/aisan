@@ -283,6 +283,8 @@ async def _main(argv: list[str]) -> int:
             ("CLAUDE_CODE_MAX_RETRIES", "3"),
         ),
         unshare_net=not args.net,
+        pin_packs=not args.net and not flags.allows_git_fetch,
+        allow_git_worktrees=flags.allows_git_worktrees,
     )
     # Bind the XDG-aware Git config file without its credential directory.
     spec = spec.with_binds(git_config_binds()).with_env(git_config_env())

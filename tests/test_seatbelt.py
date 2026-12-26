@@ -1257,3 +1257,75 @@ def test_live_tiocsti_is_blocked_on_real_controlling_tty(tmp_path):
     assert run_on_controlling_tty(sandboxed=False) == "TIOCSTI_OK"
     # Under Seatbelt, the identical controlling-TTY ioctl fails with EPERM (`hid-control`).
     assert run_on_controlling_tty(sandboxed=True) == "TIOCSTI_ERR:EPERM"
+
+
+@needs_seatbelt
+def test_live_git_worktrees_grant_and_sysctl_cli(tmp_path):
+    """`allow_worktrees=True` permits worktrees and local config while keeping hooks/alternates RO."""
+    repo = tmp_path / "repo"
+    wt_root = tmp_path / "wts"
+    scratch = tmp_path / "scratch"
+    for d in (repo, wt_root, scratch):
+        d.mkdir()
+    git_env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "T",
+        "GIT_AUTHOR_EMAIL": "t@e",
+        "GIT_COMMITTER_NAME": "T",
+        "GIT_COMMITTER_EMAIL": "t@e",
+    }
+    subprocess.run(
+        ["git", "init", "-q", "-b", "main"], cwd=repo, env=git_env, check=True
+    )
+    (repo / "README").write_text("hi\n")
+    subprocess.run(["git", "add", "README"], cwd=repo, env=git_env, check=True)
+    subprocess.run(["git", "commit", "-qm", "init"], cwd=repo, env=git_env, check=True)
+
+    for e in git_host_files(repo, allow_worktrees=True):
+        if e.is_dir:
+            e.path.mkdir(parents=True, exist_ok=True)
+        else:
+            e.path.parent.mkdir(parents=True, exist_ok=True)
+            e.path.touch(exist_ok=True)
+
+    sb = SeatbeltSandbox(
+        root=repo,
+        binds=(
+            *_python_binds(),
+            Bind(scratch, RW),
+            Bind(wt_root, RW),
+            *git_binds(repo, allow_worktrees=True),
+        ),
+        env=_box_env(scratch),
+        unshare_net=True,
+    )
+    wt_path = wt_root / "wt-1"
+    code = (
+        "import subprocess\n"
+        f"subprocess.run(['git', 'worktree', 'add', '--detach', {str(wt_path)!r}, 'HEAD'], check=True)\n"
+        "out = subprocess.check_output(['git', 'worktree', 'list'], text=True)\n"
+        "assert 'wt-1' in out, out\n"
+        f"subprocess.run(['git', 'status', '-sb'], cwd={str(wt_path)!r}, check=True)\n"
+        "subprocess.run(['git', 'config', '--local', 'regulus.boardSeen-test', 'tok'], check=True)\n"
+        f"subprocess.run(['git', 'worktree', 'remove', {str(wt_path)!r}], check=True)\n"
+        "ncpu = subprocess.check_output(['/usr/sbin/sysctl', '-n', 'hw.ncpu'], text=True).strip()\n"
+        "assert ncpu.isdigit() and int(ncpu) > 0, ncpu\n"
+        "for bad in [\n"
+        f"    {str(repo / '.git' / 'hooks' / 'pre-commit')!r},\n"
+        f"    {str(repo / '.git' / 'objects' / 'info' / 'alternates')!r},\n"
+        "]:\n"
+        "    try:\n"
+        "        open(bad, 'w').write('evil')\n"
+        "        raise SystemExit(f'WROTE {bad}')\n"
+        "    except PermissionError:\n"
+        "        pass\n"
+        "print('WORKTREES_AND_SYSCTL_OK')\n"
+    )
+    res = subprocess.run(
+        [*sb.wrapper(), sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, f"OUT={res.stdout!r} ERR={res.stderr!r}"
+    assert "WORKTREES_AND_SYSCTL_OK" in res.stdout

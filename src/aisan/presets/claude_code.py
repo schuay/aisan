@@ -89,6 +89,8 @@ def claude_code(
     extra_ro: tuple[Path, ...] = (),
     extra_env: tuple[tuple[str, str], ...] = (),
     unshare_net: bool = True,
+    pin_packs: bool | None = None,
+    allow_git_worktrees: bool = False,
     cgroup_slice: str = "",
     tmp_size_mb: int = 2048,
     home_size_mb: int = 1024,
@@ -107,15 +109,26 @@ def claude_code(
             if is_darwin
             else BindOver(skills, state / "skills")
         ]
+    effective_pin_packs = (
+        (unshare_net and not any(b.allows_git_fetch for b in egress))
+        if pin_packs is None
+        else pin_packs
+    )
+    if allow_git_worktrees:
+        effective_pin_packs = False
     binds: list[BindSpec] = [
         *(Bind(p, RO, optional=True, guard=False) for p in extra_ro),
         # Keep shared Git objects writable, pin steering files read-only, and
         # hide sibling worktrees. Plain checkouts receive the same steering pins.
         #
         # Hiding sibling refs makes their unique objects appear unreachable.
-        # Pin packs read-only in an isolated network to prevent Git GC pruning
-        # those objects from the shared store.
-        *git_binds(worktree, pin_packs=unshare_net),
+        # Pin packs read-only in an isolated network without git fetch egress to
+        # prevent Git GC pruning those objects from the shared store.
+        *git_binds(
+            worktree,
+            pin_packs=effective_pin_packs,
+            allow_worktrees=allow_git_worktrees,
+        ),
         # Operator settings stay read-only below the writable home tmpfs, and
         # nothing may be mounted below them.
         *([Bind(config, RO)] if config is not None else []),
@@ -148,7 +161,11 @@ def claude_code(
         egress=egress,
         unshare_net=unshare_net,
         ensure=(
-            *git_host_files(worktree, pin_packs=unshare_net),
+            *git_host_files(
+                worktree,
+                pin_packs=effective_pin_packs,
+                allow_worktrees=allow_git_worktrees,
+            ),
             # bwrap would otherwise create this mount point on the host through
             # the writable state bind. On Darwin `Box._stage` creates a symlink.
             *(
@@ -166,6 +183,16 @@ def claude_code(
     )
 
 
-def claude_code_default(worktree: Path) -> BoxSpec:
+def claude_code_default(
+    worktree: Path,
+    *,
+    pin_packs: bool | None = None,
+    allow_git_worktrees: bool = False,
+) -> BoxSpec:
     """Build the deployment-independent profile used by ``explain``."""
-    return claude_code(worktree, state=worktree / ".aisan-claude-state")
+    return claude_code(
+        worktree,
+        state=worktree / ".aisan-claude-state",
+        pin_packs=pin_packs,
+        allow_git_worktrees=allow_git_worktrees,
+    )

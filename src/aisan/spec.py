@@ -111,6 +111,8 @@ class Grant:
     ensure: tuple[EnsurePath, ...] = ()
     allow_local_loopback: bool = False
     mach_profiles: tuple[str, ...] = ()
+    allow_git_worktrees: bool = False
+    notice: str = ""
 
     def __post_init__(self) -> None:
         # A PATH in `env` would override the entries from `path` instead of
@@ -133,6 +135,7 @@ class Grant:
             or self.ensure
             or self.allow_local_loopback
             or self.mach_profiles
+            or self.allow_git_worktrees
         )
 
 

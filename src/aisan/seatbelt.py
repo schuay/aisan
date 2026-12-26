@@ -656,7 +656,9 @@ class SeatbeltSandbox:
         return (
             f"(allow sysctl-read (sysctl-name {names})"
             ' (sysctl-name-prefix "hw.optional.")'
-            ' (sysctl-name-prefix "hw.perflevel"))'
+            ' (sysctl-name-prefix "hw.perflevel")'
+            ' (sysctl-name-prefix "sysctl.name")'
+            ' (sysctl-name-prefix "sysctl.oidfmt"))'
         )
 
     def _render_mach(self) -> list[str]:

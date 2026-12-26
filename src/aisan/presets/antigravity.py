@@ -56,6 +56,8 @@ def antigravity(
     extra_ro: tuple[Path, ...] = (),
     extra_env: tuple[tuple[str, str], ...] = (),
     unshare_net: bool = True,
+    pin_packs: bool | None = None,
+    allow_git_worktrees: bool = False,
     cgroup_slice: str = "",
     tmp_size_mb: int = 2048,
     home_size_mb: int = 1024,
@@ -67,12 +69,24 @@ def antigravity(
     """Build an Antigravity CLI confinement spec for ``worktree``."""
     home = Path.home()
     is_darwin = (host_platform() if platform is None else platform) == "darwin"
+    effective_pin_packs = (
+        (unshare_net and not any(b.allows_git_fetch for b in egress))
+        if pin_packs is None
+        else pin_packs
+    )
+    if allow_git_worktrees:
+        effective_pin_packs = False
     binds: list[BindSpec] = [
         *(Bind(p, RO, optional=True, guard=False) for p in extra_ro),
         # Keep shared Git objects writable, pin steering files read-only, and
         # hide sibling worktrees. Pin packs read-only in an isolated network
-        # so Git GC cannot prune objects only a hidden sibling reaches.
-        *git_binds(worktree, pin_packs=unshare_net),
+        # without git fetch egress so Git GC cannot prune objects only a hidden
+        # sibling reaches.
+        *git_binds(
+            worktree,
+            pin_packs=effective_pin_packs,
+            allow_worktrees=allow_git_worktrees,
+        ),
         *([] if state.is_relative_to(worktree) else [Bind(state, RW)]),
     ]
     return BoxSpec(
@@ -91,7 +105,11 @@ def antigravity(
         ),
         egress=egress,
         unshare_net=unshare_net,
-        ensure=git_host_files(worktree, pin_packs=unshare_net),
+        ensure=git_host_files(
+            worktree,
+            pin_packs=effective_pin_packs,
+            allow_worktrees=allow_git_worktrees,
+        ),
         limits=Limits(
             memory_max=memory_max,
             cpu_quota=cpu_quota,
@@ -102,6 +120,16 @@ def antigravity(
     )
 
 
-def antigravity_default(worktree: Path) -> BoxSpec:
+def antigravity_default(
+    worktree: Path,
+    *,
+    pin_packs: bool | None = None,
+    allow_git_worktrees: bool = False,
+) -> BoxSpec:
     """The deployment-free registry shape used by ``explain``."""
-    return antigravity(worktree, state=worktree / ".aisan-antigravity-state")
+    return antigravity(
+        worktree,
+        state=worktree / ".aisan-antigravity-state",
+        pin_packs=pin_packs,
+        allow_git_worktrees=allow_git_worktrees,
+    )

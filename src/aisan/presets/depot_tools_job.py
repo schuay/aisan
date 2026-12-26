@@ -106,6 +106,22 @@ def _active_xcode_dev_dir() -> Path | None:
     return None
 
 
+def _active_macos_sdk(xcode_dev: Path) -> Path | None:
+    """Return `MacOSX.sdk` for `xcode_dev` (or CommandLineTools) on Darwin."""
+    for candidate in (
+        xcode_dev
+        / "Platforms"
+        / "MacOSX.platform"
+        / "Developer"
+        / "SDKs"
+        / "MacOSX.sdk",
+        Path("/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk"),
+    ):
+        if candidate.is_dir():
+            return Path(seatbelt_path(candidate))
+    return None
+
+
 def depot_tools_grant(
     depot_tools: Path | None = None, *, platform: str | None = None
 ) -> Grant:
@@ -127,6 +143,9 @@ def depot_tools_grant(
         xcode_dev = _active_xcode_dev_dir()
         if xcode_dev is not None:
             grant_env.append(("DEVELOPER_DIR", str(xcode_dev)))
+            sdk = _active_macos_sdk(xcode_dev)
+            if sdk is not None:
+                grant_env.append(("SDKROOT", str(sdk)))
     backup = root / _DESCRIPTION_BACKUP
     return Grant(
         binds=(
@@ -216,6 +235,8 @@ def depot_tools_job(
     extra_path: tuple[str, ...] = (),
     depot_tools: Path | None = None,
     unshare_net: bool = True,
+    pin_packs: bool | None = None,
+    allow_git_worktrees: bool = False,
     cgroup_slice: str = "",
     tmp_size_mb: int = 4096,
     home_size_mb: int = 1024,
@@ -243,6 +264,13 @@ def depot_tools_job(
     sys_bins = DARWIN_DEFAULT_BINS if is_darwin else ("/usr/bin",)
     # Keep depot_tools first and include launcher directories for bare MCP commands.
     path_env = ":".join([*(str(d) for d in grant.path), *extra_path, *sys_bins])
+    effective_pin_packs = (
+        (unshare_net and not any(b.allows_git_fetch for b in egress))
+        if pin_packs is None
+        else pin_packs
+    )
+    if allow_git_worktrees:
+        effective_pin_packs = False
     # Box adds the runtime, interpreter, and backend mounts. Git pins are
     # guards below the writable worktree and its metadata. Caller paths are
     # plain so the caller's other mounts may refine them.
@@ -250,7 +278,11 @@ def depot_tools_job(
         *grant.binds,
         *(Bind(p, RO, optional=True) for p in external_symlink_targets(worktree)),
         *(Bind(p, RO, optional=True, guard=False) for p in extra_ro),
-        *git_binds(worktree, pin_packs=unshare_net),
+        *git_binds(
+            worktree,
+            pin_packs=effective_pin_packs,
+            allow_worktrees=allow_git_worktrees,
+        ),
     ]
     return BoxSpec(
         root=worktree,
@@ -269,7 +301,14 @@ def depot_tools_job(
         ),
         egress=egress,
         unshare_net=unshare_net,
-        ensure=(*git_host_files(worktree, pin_packs=unshare_net), *grant.ensure),
+        ensure=(
+            *git_host_files(
+                worktree,
+                pin_packs=effective_pin_packs,
+                allow_worktrees=allow_git_worktrees,
+            ),
+            *grant.ensure,
+        ),
         limits=Limits(
             memory_max=memory_max,
             cpu_quota=cpu_quota,
@@ -279,6 +318,15 @@ def depot_tools_job(
     )
 
 
-def depot_tools_job_default(worktree: Path) -> BoxSpec:
+def depot_tools_job_default(
+    worktree: Path,
+    *,
+    pin_packs: bool | None = None,
+    allow_git_worktrees: bool = False,
+) -> BoxSpec:
     """Build the deployment-independent profile used by ``explain --dry-run``."""
-    return depot_tools_job(worktree)
+    return depot_tools_job(
+        worktree,
+        pin_packs=pin_packs,
+        allow_git_worktrees=allow_git_worktrees,
+    )

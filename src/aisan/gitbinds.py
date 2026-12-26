@@ -106,7 +106,9 @@ def external_symlink_targets(
     return sorted(targets)
 
 
-def git_binds(worktree: Path, *, pin_packs: bool = False) -> list[BindSpec]:
+def git_binds(
+    worktree: Path, *, pin_packs: bool = False, allow_worktrees: bool = False
+) -> list[BindSpec]:
     """Return the binds for the Git metadata behind `worktree`.
 
     For a linked worktree, `.git` points to
@@ -200,19 +202,23 @@ def git_binds(worktree: Path, *, pin_packs: bool = False) -> list[BindSpec]:
             return []
         binds: list[BindSpec] = [
             Bind(git, RW),
-            *_steering_pins(git),
-            Seal(git / "worktrees"),
+            *_steering_pins(git, pin_config=not allow_worktrees),
+            *([] if allow_worktrees else [Seal(git / "worktrees")]),
             *_submodule_binds(git),
         ]
-        if pin_packs:
+        if pin_packs and not allow_worktrees:
             binds.append(Bind(git / "objects" / "pack", RO))
         return binds
     gitfile, private, main_git = layout
     # `git_host_files` declares missing guard sources for `Box` to create and
     # remove. Keeping creation there leaves this function free of host changes.
-    binds = [Bind(main_git, RW), Bind(gitfile, RO), *_steering_pins(main_git)]
+    binds = [
+        Bind(main_git, RW),
+        Bind(gitfile, RO),
+        *_steering_pins(main_git, pin_config=not allow_worktrees),
+    ]
     wts = main_git / "worktrees"
-    if wts.is_dir():
+    if wts.is_dir() and not allow_worktrees:
         # The seal keeps every sibling worktree's steering files out of the box
         # under any name; this worktree's own directory is its only hole.
         binds.append(Seal(wts, allow=(private,)))
@@ -222,12 +228,12 @@ def git_binds(worktree: Path, *, pin_packs: bool = False) -> list[BindSpec]:
     binds.append(Bind(private, RW))
     binds += [Bind(private / "commondir", RO), Bind(private / "config.worktree", RO)]
     binds += _submodule_binds(main_git)
-    if pin_packs:
+    if pin_packs and not allow_worktrees:
         binds.append(Bind(main_git / "objects" / "pack", RO))
     return binds
 
 
-def _steering_pins(git: Path) -> list[BindSpec]:
+def _steering_pins(git: Path, *, pin_config: bool = True) -> list[BindSpec]:
     """Return read-only pins for config, object redirects, and hooks.
 
     `objects` and `objects/info` are bound writable first so each is a mount
@@ -236,7 +242,7 @@ def _steering_pins(git: Path) -> list[BindSpec]:
     writes loose objects and `info/packs` there.
     """
     return [
-        Bind(git / "config", RO),
+        *([Bind(git / "config", RO)] if pin_config else []),
         Bind(git / "config.worktree", RO),
         Bind(git / "objects", RW),
         Bind(git / "objects" / "info", RW),
@@ -258,11 +264,11 @@ def _submodule_binds(main_git: Path) -> list[BindSpec]:
     return binds
 
 
-def _steering_host_files(git: Path) -> list[EnsurePath]:
+def _steering_host_files(git: Path, *, pin_config: bool = True) -> list[EnsurePath]:
     """Return ensure-paths for steering pins absent in a fresh checkout."""
     return [
         EnsurePath(git / "hooks", is_dir=True),
-        EnsurePath(git / "config", is_dir=False),
+        *([EnsurePath(git / "config", is_dir=False)] if pin_config else []),
         EnsurePath(git / "config.worktree", is_dir=False),
         # Box also creates the missing `objects/info` parent.
         EnsurePath(git / "objects" / "info" / "alternates", is_dir=False),
@@ -368,7 +374,7 @@ def origin_url(worktree: Path) -> str | None:
 
 
 def git_host_files(
-    worktree: Path, *, pin_packs: bool = False
+    worktree: Path, *, pin_packs: bool = False, allow_worktrees: bool = False
 ) -> tuple[EnsurePath, ...]:
     """Return missing `.git` guard sources for `Box` to create temporarily.
 
@@ -387,23 +393,23 @@ def git_host_files(
         if git is None:
             return ()
         ensure = [
-            *_steering_host_files(git),
-            EnsurePath(git / "worktrees", is_dir=True),
+            *_steering_host_files(git, pin_config=not allow_worktrees),
+            *([] if allow_worktrees else [EnsurePath(git / "worktrees", is_dir=True)]),
         ]
         ensure += [
             EnsurePath(p, is_dir=is_dir) for p, is_dir in _submodule_steering(git)
         ]
-        if pin_packs:
+        if pin_packs and not allow_worktrees:
             ensure.append(EnsurePath(git / "objects" / "pack", is_dir=True))
         return tuple(ensure)
     _gitfile, private, main_git = layout
     ensure = [
-        *_steering_host_files(main_git),
+        *_steering_host_files(main_git, pin_config=not allow_worktrees),
         EnsurePath(private / "config.worktree", is_dir=False),
     ]
     ensure += [
         EnsurePath(p, is_dir=is_dir) for p, is_dir in _submodule_steering(main_git)
     ]
-    if pin_packs:
+    if pin_packs and not allow_worktrees:
         ensure.append(EnsurePath(main_git / "objects" / "pack", is_dir=True))
     return tuple(ensure)

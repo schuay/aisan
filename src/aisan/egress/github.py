@@ -58,6 +58,7 @@ class GitHubBackend(Backend):
 
     name = "github"
     port = PORT
+    allows_git_fetch = True
 
     def __init__(
         self,

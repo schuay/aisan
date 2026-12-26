@@ -600,18 +600,27 @@ def main(argv: list[str] | None = None) -> int:
     args = p.parse_args(sys.argv[1:] if argv is None else argv)
 
     root = args.root.resolve()
-    spec = PRESETS[args.preset](root)
     try:
         # This command explains a preset, which imports no MCP declarations, so
         # a spec file's `mcp` key has nothing to select here.
-        spec = resolve_launcher_flags(
+        flags = resolve_launcher_flags(
             root,
-            base_egress=spec.egress,
-            unshare_net=spec.unshare_net,
+            base_egress=(),
+            unshare_net=True,
             egress_profiles=args.egress,
             grants=args.grant,
             binds=args.binds,
-        ).apply(spec)
+        )
+        builder = PRESETS[args.preset]
+        if flags.allows_git_fetch or flags.allows_git_worktrees:
+            spec = builder(
+                root,
+                pin_packs=not flags.allows_git_fetch,
+                allow_git_worktrees=flags.allows_git_worktrees,
+            )
+        else:
+            spec = builder(root)
+        spec = flags.apply(spec)
     except LaunchRefused as e:
         print(e, file=sys.stderr)
         return e.code

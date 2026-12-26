@@ -83,6 +83,7 @@ class GerritBackend(Backend):
     port = PORT
     supports_shared_net = False
     supports_direct_unix_socket = False
+    allows_git_fetch = True
 
     def __init__(
         self,

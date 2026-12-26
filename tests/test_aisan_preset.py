@@ -687,3 +687,83 @@ def test_depot_tools_job_still_carries_the_depot_tools_environment(tmp_path):
 def test_a_grant_cannot_name_path_through_its_environment():
     with pytest.raises(ValueError, match="names PATH through"):
         Grant(env=(("PATH", "/opt/tools"),))
+
+
+def test_git_binds_allow_worktrees_unseals_worktrees_and_config_but_keeps_hooks_pinned(
+    tmp_path,
+):
+    git = tmp_path / ".git"
+    (git / "hooks").mkdir(parents=True)
+    (git / "config").write_text("[core]\n")
+    binds = git_binds(tmp_path, pin_packs=True, allow_worktrees=True)
+    assert binds == [
+        Bind(git, RW),
+        Bind(git / "config.worktree", RO),
+        Bind(git / "objects", RW),
+        Bind(git / "objects" / "info", RW),
+        Bind(git / "objects" / "info" / "alternates", RO),
+        Bind(git / "hooks", RO),
+    ]
+    assert not any(isinstance(b, Seal) for b in binds)
+    assert {
+        e.path for e in git_host_files(tmp_path, pin_packs=True, allow_worktrees=True)
+    } == {
+        git / "hooks",
+        git / "config.worktree",
+        git / "objects" / "info" / "alternates",
+    }
+
+    # Linked worktree: main_git/worktrees is unsealed and main_git/config is
+    # unpinned, while gitfile, commondir, hooks, and alternates remain pinned.
+    main = tmp_path / "main"
+    wt = tmp_path / "wt"
+    (main / ".git" / "worktrees" / "wt").mkdir(parents=True)
+    wt.mkdir()
+    (wt / ".git").write_text(f"gitdir: {main}/.git/worktrees/wt\n")
+    (main / ".git" / "worktrees" / "wt" / "commondir").write_text("../..\n")
+    (main / ".git" / "worktrees" / "wt" / "gitdir").write_text(f"{wt}/.git\n")
+    wt_binds = git_binds(wt, pin_packs=True, allow_worktrees=True)
+    assert not any(isinstance(b, Seal) for b in wt_binds)
+    assert Bind(main / ".git" / "config", RO) not in wt_binds
+    assert Bind(main / ".git" / "objects" / "pack", RO) not in wt_binds
+    assert Bind(main / ".git" / "hooks", RO) in wt_binds
+    assert Bind(main / ".git" / "objects" / "info" / "alternates", RO) in wt_binds
+    assert Bind(wt / ".git", RO) in wt_binds
+    assert Bind(main / ".git" / "worktrees" / "wt" / "commondir", RO) in wt_binds
+
+
+def test_git_worktrees_grant_warns_and_sets_flag(tmp_path, capsys):
+    from aisan.session import resolve_launcher_flags
+
+    flags = resolve_launcher_flags(
+        tmp_path,
+        base_egress=(),
+        unshare_net=True,
+        egress_profiles=None,
+        grants=["git-worktrees"],
+        binds=None,
+    )
+    assert flags.allows_git_worktrees is True
+    assert (
+        "WARNING: .git/worktrees and .git/config are writable"
+        in capsys.readouterr().err
+    )
+
+
+def test_depot_tools_grant_sets_sdkroot_alongside_developer_dir_on_darwin(
+    tmp_path, monkeypatch
+):
+    depot_tools = tmp_path / "depot_tools"
+    depot_tools.mkdir()
+    dev = tmp_path / "Xcode.app" / "Contents" / "Developer"
+    sdk = dev / "Platforms" / "MacOSX.platform" / "Developer" / "SDKs" / "MacOSX.sdk"
+    sdk.mkdir(parents=True)
+    monkeypatch.setattr(
+        depot_tools_job_module, "_vpython_cache", lambda **_: tmp_path / "absent"
+    )
+    monkeypatch.setattr(depot_tools_job_module, "_active_xcode_dev_dir", lambda: dev)
+
+    grant = depot_tools_grant(depot_tools, platform="darwin")
+    env = dict(grant.env)
+    assert env["DEVELOPER_DIR"] == str(dev)
+    assert env["SDKROOT"] == str(sdk.resolve())

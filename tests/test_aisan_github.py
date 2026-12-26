@@ -720,3 +720,71 @@ async def test_ssh_darwin_box_mixed_with_shared_tcp_backend(
         assert r.returncode == 0, f"OUT={r.stdout!r} ERR={r.stderr!r}"
     assert _git(bare, "rev-parse", "mixed-ok") == _git(work, "rev-parse", "HEAD")
     assert not box.runtime_dir.exists()
+
+
+@needs_seatbelt
+async def test_ssh_darwin_box_fetches_packfile_without_pack_pin(
+    deploy, repos, tmp_path, monkeypatch
+):
+    """Git fetch receiving >100 objects invokes index-pack and writes objects/pack."""
+    _, bare, work = repos
+    other = tmp_path / "other"
+    _git(tmp_path, "clone", "-q", str(bare), str(other))
+    for i in range(110):
+        (other / f"f{i}.bin").write_bytes(os.urandom(128))
+    _git(other, "add", ".")
+    _git(other, "commit", "-qm", "pack")
+    _git(other, "push", "-q", "origin", "main")
+    remote_head = _git(bare, "rev-parse", "main")
+
+    backend = GitHubSSHBackend("me/proj", push=True)
+    monkeypatch.setattr(
+        backend, "_command", lambda svc: [shutil.which(svc) or svc, str(bare)]
+    )
+    state = tmp_path / "state"
+    state.mkdir()
+    spec = claude_code(work, state=state, egress=(backend,), unshare_net=True)
+    # Fetching egress must not pin objects/pack RO in an isolated box.
+    assert not any(
+        getattr(b, "path", None) == work / ".git" / "objects" / "pack"
+        for b in spec.binds
+    )
+    box = Box(spec, box_id="darwin-gh-ssh-pack", platform="darwin")
+    async with box:
+        r = await asyncio.to_thread(
+            subprocess.run,
+            box.command(
+                ["/bin/sh", "-ec", "git fetch origin && git rev-parse origin/main"]
+            ),
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        assert r.returncode == 0, f"OUT={r.stdout!r} ERR={r.stderr!r}"
+        assert r.stdout.strip() == remote_head
+
+
+def test_launcher_flags_allows_git_fetch_for_github_profiles(
+    repos, deploy, monkeypatch
+):
+    _, _, work = repos
+    monkeypatch.setattr("aisan.session.host_platform", lambda: "darwin")
+    flags = resolve_launcher_flags(
+        work,
+        base_egress=(),
+        unshare_net=True,
+        egress_profiles=["github-ssh-push"],
+        grants=None,
+        binds=None,
+    )
+    assert flags.allows_git_fetch is True
+    empty = resolve_launcher_flags(
+        work,
+        base_egress=(),
+        unshare_net=True,
+        egress_profiles=None,
+        grants=None,
+        binds=None,
+    )
+    assert empty.allows_git_fetch is False

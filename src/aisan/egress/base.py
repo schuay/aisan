@@ -88,6 +88,8 @@ class Backend(abc.ABC):
     supports_shared_net: bool = False
     #: Whether boxed clients can dial `socket_path` directly without TCP relays.
     supports_direct_unix_socket: bool = False
+    #: Whether this backend serves `git fetch` (needs writable `.git/objects/pack`).
+    allows_git_fetch: bool = False
     #: How the host service reaches its upstream.
     transport: Transport = DIRECT
     #: Set by a `Box` whose state directory concurrent sessions share.

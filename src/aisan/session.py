@@ -411,6 +411,20 @@ class LauncherFlags:
             tuple(dict.fromkeys(entry for user in self.users for entry in user.mcp))
         )
 
+    @property
+    def allows_git_fetch(self) -> bool:
+        """Return whether any resolved egress profile serves `git fetch`."""
+        return any(
+            backend.allows_git_fetch
+            for _, profile in self.profiles
+            for backend in profile.backends
+        )
+
+    @property
+    def allows_git_worktrees(self) -> bool:
+        """Return whether any resolved grant unlocks `.git/worktrees` and `.git/config`."""
+        return any(grant.allow_git_worktrees for grant in self.grants)
+
     def apply(self, spec: BoxSpec) -> BoxSpec:
         """Add the profiles, grants and user binds to ``spec``.
 
@@ -617,6 +631,8 @@ def resolve_launcher_flags(
             raise LaunchRefused(
                 f"--grant {name} needs --net: it only serves TLS trust lookups."
             )
+        if grant.notice:
+            print(grant.notice, file=sys.stderr)
         resolved.append(grant)
 
     # The credential guard needs every backend the box will carry.

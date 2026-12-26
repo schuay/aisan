@@ -468,10 +468,15 @@ allow = ["GET /api/docs", "POST /api/docs"]
     with box.staged():
         report = explain(box)
     assert "sidecar" in report
-    assert f"127.0.0.1:{DEFAULT_PORT_BASE}" in report
+    if box.platform == "darwin":
+        assert "127.0.0.1:(assigned at launch)" in report
+        assert "SIDECAR_SERVER=http://127.0.0.1:(assigned at launch)" in report
+        assert "SIDECAR_TOKEN=<per-box proxy token>" in report
+    else:
+        assert f"127.0.0.1:{DEFAULT_PORT_BASE}" in report
+        assert f"SIDECAR_SERVER=http://127.0.0.1:{DEFAULT_PORT_BASE}" in report
+        assert f"SIDECAR_TOKEN={PLACEHOLDER_KEY}" in report
     assert "GET /api/docs, POST /api/docs" in report
-    assert f"SIDECAR_SERVER=http://127.0.0.1:{DEFAULT_PORT_BASE}" in report
-    assert f"SIDECAR_TOKEN={PLACEHOLDER_KEY}" in report
     assert "super-secret-value" not in report
 
 
